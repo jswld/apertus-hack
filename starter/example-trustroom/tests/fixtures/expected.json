@@ -1,0 +1,68 @@
+{
+  "provenance": "OUR SYNTHETIC TEST DATA, created by the Hack Apertus team with Codex. NOT supplied by ti&m. No real creditors, invoices or payment instructions.",
+  "defined_at": "2026-11-27 16:18 Europe/Zurich [chatgpt]",
+  "method": "Expected extraction and reconciliation results written before generating PDFs or running either model. Deterministic synthetic banking responses are fixtures only, never installed in the live banking API. PDFs are independently authored in generate.py; the generator does not read this manifest.",
+  "today": "2026-11-27",
+  "upcoming_payments": [
+    {"source_id": "PAY-SYN-002", "payee_name": "Suedtor Dental AG", "amount": 420.0, "currency": "CHF", "due_date": "2026-11-30", "description": "Rechnung SYN-DENT-2026-002"},
+    {"source_id": "PAY-SYN-003", "payee_name": "Bach Textilpflege AG", "amount": 129.9, "currency": "CHF", "due_date": "2026-12-05", "description": "Rechnung SYN-TEXT-2026-003"},
+    {"source_id": "PAY-SYN-004", "payee_name": "Seebach Garage AG", "amount": 440.0, "currency": "CHF", "due_date": "2026-12-08", "description": "Rechnung SYN-GAR-2026-004"},
+    {"source_id": "PAY-SYN-005", "payee_name": "Linden IT Service AG", "amount": 240.0, "currency": "CHF", "due_date": "2026-12-12", "description": "Rechnung SYN-IT-2026-005"},
+    {"source_id": "PAY-SYN-006", "payee_name": "Nordlicht Energie AG", "amount": 96.75, "currency": "CHF", "due_date": "2026-12-15", "description": "Rechnung SYN-EN-2026-006"},
+    {"source_id": "PAY-SYN-007A", "payee_name": "Papierwerk Beispiel AG", "amount": 68.4, "currency": "CHF", "due_date": "2026-12-15", "description": "Rechnung SYN-PW-2026-007"},
+    {"source_id": "PAY-SYN-007B", "payee_name": "Papierwerk Beispiel AG", "amount": 68.4, "currency": "CHF", "due_date": "2026-12-25", "description": "Rechnung SYN-PW-2026-007"}
+  ],
+  "payment_details": {
+    "PAY-SYN-002": {"payment_id": "PAY-SYN-002", "payee_iban": "CH0000000000000000002", "message": "Rechnung SYN-DENT-2026-002", "reference": "RF00SYNTHETIC002"},
+    "PAY-SYN-003": {"payment_id": "PAY-SYN-003", "payee_iban": "CH0000000000000000003", "message": "Rechnung SYN-TEXT-2026-003", "reference": null},
+    "PAY-SYN-004": {"payment_id": "PAY-SYN-004", "payee_iban": "CH0000000000000000004", "message": "Rechnung SYN-GAR-2026-004", "reference": null},
+    "PAY-SYN-005": {"payment_id": "PAY-SYN-005", "payee_iban": "CH0000000000000000005", "message": "Rechnung SYN-IT-2026-005", "reference": "RF00SYNTHETIC005"},
+    "PAY-SYN-006": {"payment_id": "PAY-SYN-006", "payee_iban": "CH0000000000000000006", "message": "Rechnung SYN-EN-2026-006", "reference": "RF00SYNTHETIC006"},
+    "PAY-SYN-007A": {"payment_id": "PAY-SYN-007A", "payee_iban": "CH0000000000000000007", "message": "Rechnung SYN-PW-2026-007", "reference": null},
+    "PAY-SYN-007B": {"payment_id": "PAY-SYN-007B", "payee_iban": "CH0000000000000000007", "message": "Rechnung SYN-PW-2026-007", "reference": null}
+  },
+  "cases": [
+    {
+      "filename": "synthetic_01_new_unscheduled.pdf",
+      "case": "New unscheduled bill",
+      "fields": {"creditor": "Feldweg Veloservice AG", "amount": 185.5, "currency": "CHF", "due_date": "2026-12-10", "iban": "CH0000000000000000001", "reference": "RF00SYNTHETIC001", "invoice_number": "SYN-VELO-2026-001"},
+      "expected_match": {"status": "new", "payment_id": null, "candidate_ids": []}
+    },
+    {
+      "filename": "synthetic_02_reminder_with_fee.pdf",
+      "case": "Reminder CHF 440 versus scheduled CHF 420, same creditor, IBAN, invoice and reference",
+      "fields": {"creditor": "Suedtor Dental AG", "amount": 440.0, "currency": "CHF", "due_date": "2026-11-30", "iban": "CH0000000000000000002", "reference": "RF00SYNTHETIC002", "invoice_number": "SYN-DENT-2026-002"},
+      "expected_match": {"status": "ambiguous", "payment_id": null, "candidate_ids": ["PAY-SYN-002"], "reason": "amount differs (e.g. reminder fee)"}
+    },
+    {
+      "filename": "synthetic_03_missing_iban.pdf",
+      "case": "Missing creditor IBAN; exact name, amount and invoice suffice",
+      "fields": {"creditor": "Bach Textilpflege AG", "amount": 129.9, "currency": "CHF", "due_date": "2026-12-05", "iban": null, "reference": null, "invoice_number": "SYN-TEXT-2026-003"},
+      "expected_match": {"status": "matched", "payment_id": "PAY-SYN-003", "candidate_ids": ["PAY-SYN-003"]}
+    },
+    {
+      "filename": "synthetic_04_different_creditor_same_amount.pdf",
+      "case": "Different creditor and IBAN despite CHF 440 also existing in the schedule",
+      "fields": {"creditor": "Bergblick Optik AG", "amount": 440.0, "currency": "CHF", "due_date": "2026-12-08", "iban": "CH0000000000000000008", "reference": null, "invoice_number": "SYN-OPT-2026-004"},
+      "expected_match": {"status": "new", "payment_id": null, "candidate_ids": []}
+    },
+    {
+      "filename": "synthetic_05_exact_duplicate.pdf",
+      "case": "Exact duplicate of a scheduled bill",
+      "fields": {"creditor": "Linden IT Service AG", "amount": 240.0, "currency": "CHF", "due_date": "2026-12-12", "iban": "CH0000000000000000005", "reference": "RF00SYNTHETIC005", "invoice_number": "SYN-IT-2026-005"},
+      "expected_match": {"status": "matched", "payment_id": "PAY-SYN-005", "candidate_ids": ["PAY-SYN-005"]}
+    },
+    {
+      "filename": "synthetic_06_iban_only_amount_differs.pdf",
+      "case": "Creditor name changed, same IBAN and invoice, CHF 104.25 versus scheduled CHF 96.75",
+      "fields": {"creditor": "Nordlicht Energiedienste AG", "amount": 104.25, "currency": "CHF", "due_date": "2026-12-15", "iban": "CH0000000000000000006", "reference": "RF00SYNTHETIC006", "invoice_number": "SYN-EN-2026-006"},
+      "expected_match": {"status": "ambiguous", "payment_id": null, "candidate_ids": ["PAY-SYN-006"], "reason": "amount differs (e.g. reminder fee)"}
+    },
+    {
+      "filename": "synthetic_07_date_tiebreaker.pdf",
+      "case": "Two exact identity/amount/invoice candidates; date selects the December 25 record",
+      "fields": {"creditor": "Papierwerk Beispiel AG", "amount": 68.4, "currency": "CHF", "due_date": "2026-12-25", "iban": "CH0000000000000000007", "reference": null, "invoice_number": "SYN-PW-2026-007"},
+      "expected_match": {"status": "matched", "payment_id": "PAY-SYN-007B", "candidate_ids": ["PAY-SYN-007A", "PAY-SYN-007B"]}
+    }
+  ]
+}
