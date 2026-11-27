@@ -1,0 +1,135 @@
+{
+ "url": "http://localhost:3003",
+ "model": "apertus-v1-5-8b",
+ "run": "2026-11-27 20:48:54",
+ "cases": [
+  {
+   "text": "What if the child support of CHF 1,050 comes on 5 December?",
+   "expected": {
+    "kind": "add_flow",
+    "amount_chf": "1050.00",
+    "date": "2026-12-05",
+    "direction": "in"
+   },
+   "got": {
+    "kind": "add_flow",
+    "origin": "apertus",
+    "amount_chf": "1050.00",
+    "date": "2026-12-05",
+    "direction": "in",
+    "label": "Child support",
+    "hypothetical": true
+   },
+   "correct": true,
+   "elapsed_ms": 1881,
+   "wall_s": 3.9
+  },
+  {
+   "text": "Pay the dentist on the 23rd instead",
+   "expected": {
+    "kind": "move_bill",
+    "source_id": "PAY-0244",
+    "new_date": "2026-12-23"
+   },
+   "got": {
+    "kind": "move_bill",
+    "origin": "apertus",
+    "new_date": "2026-12-23",
+    "source_id": "PAY-0244"
+   },
+   "correct": true,
+   "elapsed_ms": 1424,
+   "wall_s": 3.5
+  },
+  {
+   "text": "Unterhalt von 1050 Franken am 5.12.",
+   "expected": {
+    "kind": "add_flow",
+    "amount_chf": "1050.00",
+    "date": "2026-12-05",
+    "direction": "in"
+   },
+   "got": {
+    "kind": "add_flow",
+    "origin": "apertus",
+    "amount_chf": "1050.00",
+    "date": "2026-12-05",
+    "direction": "in",
+    "label": "Unterhalt",
+    "hypothetical": true
+   },
+   "correct": true,
+   "elapsed_ms": 1705,
+   "wall_s": 3.7
+  },
+  {
+   "text": "Et si je paie le dentiste le 23 décembre ?",
+   "expected": {
+    "kind": "move_bill",
+    "source_id": "PAY-0244",
+    "new_date": "2026-12-23"
+   },
+   "got": {
+    "kind": "move_bill",
+    "origin": "apertus",
+    "new_date": "2026-12-23",
+    "source_id": "PAY-0244"
+   },
+   "correct": true,
+   "elapsed_ms": 1501,
+   "wall_s": 3.6
+  },
+  {
+   "text": "Set my daily spending to 50 francs",
+   "expected": {
+    "kind": "set_allowance",
+    "allowance_chf_per_day": "50.00"
+   },
+   "got": {
+    "kind": "set_allowance",
+    "origin": "apertus",
+    "allowance_chf_per_day": "50.00"
+   },
+   "correct": true,
+   "elapsed_ms": 1469,
+   "wall_s": 3.5
+  },
+  {
+   "text": "Remove the internet bill",
+   "expected": {
+    "kind": "remove_bill",
+    "source_id": "PAY-0251"
+   },
+   "got": {
+    "kind": "remove_bill",
+    "origin": "apertus",
+    "source_id": "PAY-0251"
+   },
+   "correct": true,
+   "elapsed_ms": 1340,
+   "wall_s": 3.4
+  },
+  {
+   "text": "What if I get a bonus?",
+   "expected": "clarify",
+   "got": {
+    "kind": "clarify",
+    "reply": "Which amount should I use?"
+   },
+   "correct": true,
+   "elapsed_ms": 1535,
+   "wall_s": 3.6
+  },
+  {
+   "text": "Should I take a loan?",
+   "expected": "unsupported",
+   "got": {
+    "kind": "unsupported",
+    "reply": "I can only try what-if changes in this calendar: move or leave out a listed bill, add a hypothetical amount coming in or going out, or change your everyday spending. I don't give advice on loans, credit or other products."
+   },
+   "correct": true,
+   "elapsed_ms": 1531,
+   "wall_s": 3.6
+  }
+ ]
+}

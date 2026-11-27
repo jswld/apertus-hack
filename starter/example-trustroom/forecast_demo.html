@@ -62,13 +62,36 @@ h1{font-size:20px;margin:0 0 4px}#status{color:#5d6a70;font-size:12px;margin-bot
     }
   }
 
+  // Apertus turns the sentence into one change; the server validates it and returns the new calendar.
+  async function interpret(text) {
+    busy = true; draw();
+    try {
+      const response = await fetch("/api/forecast/interpret", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ context: { access_token: token }, forecast_request: state, text }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail || "That could not be interpreted.");
+      if (body.change) {
+        state = { ...state, changes: [...state.changes, body.change] };
+        message = { tone: "info", text: `Added to your scenario (${body.model}, ${(body.elapsed_ms / 1000).toFixed(1)} s). Undo it with × above.` };
+      } else {
+        message = { tone: "info", text: body.clarification };
+      }
+      current = body.forecast;
+    } catch (error) {
+      message = { tone: "error", text: String(error.message || error) };
+    } finally {
+      busy = false; draw();
+    }
+  }
+
   function draw() {
     if (!current) return;
+    const fixture = params.get("fixture") === "1";
+    const fixtureNote = () => { message = { tone: "info", text: "Fixture mode: open without ?fixture=1 to try changes." }; draw(); };
     renderForecast(container, current, {
       busy, message, sourceBase: EBANKING,
-      onChange: params.get("fixture") === "1"
-        ? () => { message = { tone: "info", text: "Fixture mode: open without ?fixture=1 to try changes." }; draw(); }
-        : (action) => load(nextState(action)),
+      onChange: fixture ? fixtureNote : (action) => load(nextState(action)),
+      onInterpret: fixture ? fixtureNote : interpret,
     });
   }
 
