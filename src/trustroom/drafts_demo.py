@@ -1,6 +1,6 @@
 """Live comparison runner for drafts.py against Apertus (70B or 8B).
 
-Loads starter/example-trustroom/.env (or falls back to ../../apertus.env if present),
+Loads src/trustroom/.env (or falls back to ../../apertus.env if present),
 runs both drafts once in German with Daniela Rüegg's demo facts, and prints JSON output
 including elapsed_ms. Never prints credentials.
 """

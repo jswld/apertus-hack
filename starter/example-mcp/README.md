@@ -6,7 +6,7 @@ of the banking API: copy it, extend it, or replace it.
 
 An MCP server describes its tools (name, description, input schema) to any MCP client. Your TrustRoom backend lists
 the tools, hands them to Apertus as function definitions, and runs the ones the model asks for.
-[`example-trustroom/app.py`](../example-trustroom/app.py) does exactly that.
+[`src/trustroom/app.py`](../../src/trustroom/app.py) does exactly that.
 
 ## Start
 

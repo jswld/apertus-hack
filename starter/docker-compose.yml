@@ -14,8 +14,8 @@ services:
     environment:
       # Must be reachable from the browser (and from the TrustRoom iframe), so not the compose service name.
       API_URL: "http://localhost:8000/api"
-      # URL of your TrustRoom solution, e.g. http://localhost:3000. Empty = placeholder.
-      TRUSTROOM_URL: "${TRUSTROOM_URL:-}"
+      # Browser-accessible URL of our TrustRoom solution.
+      TRUSTROOM_URL: "${TRUSTROOM_URL:-http://localhost:3000}"
     depends_on:
       - banking-api
 
@@ -26,26 +26,23 @@ services:
       - "8001:8001"
 
   example-trustroom:
-    build: ./example-trustroom
-    image: ghcr.io/tiziano-schacht-ti8m/trustroom-example:latest
-    # Not started by a plain `docker compose up`, so it doesn't take port 3000 from your own TrustRoom.
-    # Start it by name: docker compose up example-trustroom
-    profiles: [example]
+    build: ../src/trustroom
+    image: apertus-trustroom:local
     ports:
       - "3000:3000"
-    # LLM_BASE_URL, LLM_API_KEY, LLM_NAME (see example-trustroom/.env.example)
+    # LLM_BASE_URL, LLM_API_KEY, LLM_NAME (see ../src/trustroom/.env.example)
     env_file:
-      - path: example-trustroom/.env
-        required: false
+      - ../src/trustroom/.env
     environment:
       # Seen from inside the container, so the compose service names, not localhost.
       BANKING_API_URL: "http://banking-api:8000/api"
-      MCP_URL: "http://mcp-server:8001/mcp"
+      OCR_URL: "http://ocr:8002"
+      LLM_NAME: "apertus-v1-5-70b"
     depends_on:
       - banking-api
-      - mcp-server
+      - ocr
 
   ocr:
-    image: ghcr.io/tiziano-schacht-ti8m/trustroom-ocr:latest
+    image: ghcr.io/tiziano-schacht-ti8m/trustroom-ocr@sha256:583fe250bd056797ce87851af21851708f443291acae3c708ec7804d44bd1bda
     ports:
       - "8002:8002"

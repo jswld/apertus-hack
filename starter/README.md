@@ -79,7 +79,7 @@ Example: asked for spending by category, the TrustRoom forms categories and show
 |---|--------------------------------------------------------------------------------------------------------|---|
 | [`banking-frontend/`](banking-frontend/) | The mock e-banking (React + TypeScript). Hosts your TrustRoom in a side panel and on a full page.      | [README](banking-frontend/README.md) |
 | [`banking-api-contract/`](banking-api-contract/) | The OpenAPI spec of the mock e-banking REST API, plus a guide to its resources and data model. | [README](banking-api-contract/README.md) |
-| [`example-trustroom/`](example-trustroom/) | A minimal TrustRoom as example: chat UI in the iframe, a Python backend that calls Apertus with tools. | [README](example-trustroom/README.md) |
+| [`../src/trustroom/`](../src/trustroom/) | Our TrustRoom: chat, document upload, money calendar and drafts, using Apertus tools. | [README](../src/trustroom/README.md) |
 | [`example-mcp/`](example-mcp/) | A minimal MCP server with one tool. Shows how and where to build your own tools.                       | [README](example-mcp/README.md) |
 | [`docs/`](docs/) | How to run everything, how the TrustRoom is embedded, how to build dashboard widgets, how to use the OCR service. | [Index](#documentation-index) |
 | [`resources/Demodaten/`](resources/Demodaten/) | Personas, seed CSVs and sample PDF documents of the four customers.                                   | [README](resources/Demodaten/README.md) |
@@ -136,26 +136,27 @@ docker compose up --build banking-api banking-frontend mcp-server
 | `daniela` | `daniela2026` | CUST-003 Daniela Rüegg | The single parent on a tight budget, 34, Winterthur |
 | `marco` | `marco2026` | CUST-004 Marco Baumann | The homeowner family with a mortgage, 46, Wädenswil |
 
-### Run the example TrustRoom
+### Run our TrustRoom
 
 1. Get an Apertus API key (see [Apertus](#apertus)).
-2. `cp example-trustroom/.env.example example-trustroom/.env` and put the key into `LLM_API_KEY`.
-3. Start everything with the example plugged in:
+2. `cp ../src/trustroom/.env.example ../src/trustroom/.env` and put the key into `LLM_API_KEY`.
+3. Start all services, including OCR and our locally built app:
    ```bash
-   TRUSTROOM_URL=http://localhost:3000 docker compose up --build banking-api banking-frontend mcp-server example-trustroom
+   docker compose up --build
    ```
 4. Open http://localhost:8090, log in, and click the **TrustRoom icon** in the header. Ask "How much money do I have?".
 
 If the start fails with `failed to set up container networking`, run
-`docker compose --profile example down --remove-orphans` and start again (see
+`docker compose down --remove-orphans` and start again (see
 [Docker troubleshooting](docs/docker.md#troubleshooting)).
 
 ### Plug in your own TrustRoom
 
-Run your solution anywhere your browser can reach, e.g. on port 3000, and point the e-banking at it:
+For host development, stop the container backend first with `docker compose stop example-trustroom`.
+Run your solution on port 3000 and start its dependencies:
 
 ```bash
-TRUSTROOM_URL=http://localhost:3000 docker compose up
+docker compose up -d banking-api banking-frontend ocr
 ```
 
 Without `TRUSTROOM_URL`, the e-banking shows a placeholder ("Your TrustRoom will live here").
@@ -199,8 +200,7 @@ curl -X POST http://localhost:8000/api/admin/reset
      -d '{"type": "custom", "title": "Hello TrustRoom",
           "custom": {"format": "declarative", "spec": {"type": "kpi", "value": 42, "unit": "ideas"}}}'
    ```
-7. **Build your own solution in [`src/`](../src/)** at the repository root: copy
-   [`example-trustroom/`](example-trustroom/) there as a starting point, or start from scratch in any language. Run it
+7. **Our solution lives in [`src/trustroom/`](../src/trustroom/)** at the repository root. Run it
    on port 3000 and plug it in with `TRUSTROOM_URL` (see [above](#plug-in-your-own-trustroom)). Then decide your architecture: which model, which tools, how you keep the AI to the
    customer's own data, how you make figures traceable.
 
@@ -351,7 +351,7 @@ The [API guide](banking-api-contract/README.md) describes every resource and fie
   library works with `base_url` and `api_key` set.
 - **Model names:** `apertus-v1-5-70b`, `apertus-v1-5-8b` and their `-thinking` variants.
 - **Tool calls:** the `-thinking` variants are served without tool calls. The example TrustRoom handles both cases
-  (`LLM_TOOL_CALLS` in [`example-trustroom/.env.example`](example-trustroom/.env.example)).
+  (`LLM_TOOL_CALLS` in [`../src/trustroom/.env.example`](../src/trustroom/.env.example)).
 - **Configuration:** the template asks you to read the model from the environment variables `LLM_NAME` (model name
   and version), `LLM_BASE_URL` (endpoint) and `LLM_API_KEY`. The example TrustRoom already does.
 - **Model requirements:** submissions must use the Apertus v1.5 family and meet the
@@ -467,7 +467,7 @@ deployability, implementation feasibility, and pitch & presentation.
 | Embed my TrustRoom, receive the context, navigate the e-banking | [`docs/trustroom-panel-context.md`](docs/trustroom-panel-context.md) |
 | Put widgets on the dashboard (formats, fields, live data, traceability) | [`docs/custom-widgets.md`](docs/custom-widgets.md) |
 | Understand the API resources and the data model | [`banking-api-contract/README.md`](banking-api-contract/README.md), Swagger UI at http://localhost:8000/docs |
-| Look at a working TrustRoom (Apertus, tools, postMessage) | [`example-trustroom/README.md`](example-trustroom/README.md) |
+| Look at a working TrustRoom (Apertus, tools, postMessage) | [`../src/trustroom/README.md`](../src/trustroom/README.md) |
 | Build my own MCP tools | [`example-mcp/README.md`](example-mcp/README.md) |
 | Turn documents into text | [`docs/ocr.md`](docs/ocr.md) |
 | Know the customers | [`resources/Demodaten/Personas/`](resources/Demodaten/Personas/) |

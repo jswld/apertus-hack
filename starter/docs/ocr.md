@@ -23,7 +23,7 @@ If you don't need OCR, name the services you want, and Compose skips the rest:
 docker compose up banking-api banking-frontend mcp-server     # everything except OCR
 ```
 
-A plain `docker compose up` starts all services, including OCR (only the example TrustRoom waits until you name it).
+A plain `docker compose up` starts all services, including OCR and our TrustRoom from `src/trustroom/`.
 
 From another container on the Compose network, the service is at `http://ocr:8002`.
 

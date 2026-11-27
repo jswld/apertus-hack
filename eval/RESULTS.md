@@ -2,7 +2,7 @@
 
 ## Setup
 
-- **App tested:** `main` at `3ccbdb8` (jswld/apertus-hack), `starter/example-trustroom`, unchanged.
+- **App tested:** `main` at `3ccbdb8` (jswld/apertus-hack), `src/trustroom` (then under the starter directory), unchanged at that revision.
 - **Run:** 27.11.2026, 70B 19:36–19:44, 8B 19:44–19:46. Each model run once.
 - **Models:** `apertus-v1-5-70b` (backend on :3000) and `apertus-v1-5-8b` (backend on :3001), Keera gateway, tool calls on.
 - **Persona:** Daniela Rüegg (`daniela`), demo date 2026-11-27, fresh conversation per case.

@@ -5,7 +5,7 @@ so the evaluation does not test the app against itself.
 
     python eval/expected_from_csv.py            # writes eval/cases.json and prints every derivation
 
-Conventions (the same ones the app documents in starter/example-trustroom/README.md):
+Conventions (the same ones the app documents in src/trustroom/README.md):
 - Demo "today" is 2026-11-27.
 - "Last N months" = the N complete calendar months before November 2026.
 - "Next N days" = today through today + N - 1, inclusive (next 30 days = 2026-11-27 .. 2026-12-26).
@@ -271,7 +271,7 @@ if __name__ == "__main__":
         for k, v in derivations[key].items():
             print(f"  {k}: {v}")
     # Cross-check against the app team's independently written expectations (information only).
-    app_expected = json.loads((ROOT / "starter/example-trustroom/tests/daniela_expected.json").read_text(encoding="utf-8"))
+    app_expected = json.loads((ROOT / "src/trustroom/tests/daniela_expected.json").read_text(encoding="utf-8"))
     checks = {
         "A2 total": (derivations["A2"]["total_chf"], app_expected["A2"]["debit_chf"]),
         "A2 ids": (a2_ids, app_expected["A2"]["booking_ids"]),
@@ -280,7 +280,7 @@ if __name__ == "__main__":
         "A4 remaining": (derivations["A4"]["remaining_chf"], app_expected["A4"]["remaining_chf"]),
         "A4 count": (derivations["A4"]["count"], app_expected["A4"]["count"]),
     }
-    print("\n=== cross-check with starter/example-trustroom/tests/daniela_expected.json")
+    print("\n=== cross-check with src/trustroom/tests/daniela_expected.json")
     for name, (ours, theirs) in checks.items():
         print(f"  {'OK  ' if ours == theirs else 'DIFF'} {name}: csv={ours} app_expected={theirs}")
     print(f"\nWrote {OUT.relative_to(ROOT)} with {len(cases)} cases")
