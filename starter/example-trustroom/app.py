@@ -24,6 +24,7 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Header, Response
 import documents
+import forecast
 from fastapi.responses import FileResponse, StreamingResponse
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
@@ -40,6 +41,7 @@ MAX_TOOL_ROUNDS = 8
 PAGE_SIZE = 1000
 MAX_RECORDS = 20000
 app = FastAPI(title="TrustRoom banking tools")
+app.include_router(forecast.router)
 llm = AsyncOpenAI(base_url=LLM_BASE_URL or None, api_key=LLM_API_KEY or "none", timeout=90, max_retries=1)
 log = logging.getLogger("uvicorn.error")
 # Short-lived result references permit saving a previous answer, always bound to its bearer token.
