@@ -30,8 +30,9 @@ from pydantic import BaseModel, Field
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_NAME = os.getenv("LLM_NAME", "")
-# Retained after the Step 3 explicit-date/filter fixes and three-answer live check.
-LLM_PLANNER_NAME = os.getenv("LLM_PLANNER_NAME", "apertus-v1-5-8b")
+# 70B by default: with the 8B planner, questions without a period (eval G1-G3) failed planning
+# validation (HTTP 502) and G4 asked for a date instead of refusing. Set LLM_PLANNER_NAME to try 8B.
+LLM_PLANNER_NAME = os.getenv("LLM_PLANNER_NAME", "apertus-v1-5-70b")
 LLM_TOOL_CALLS = os.getenv("LLM_TOOL_CALLS", "true").lower() != "false"
 BANKING_API_URL = os.getenv("BANKING_API_URL", "http://localhost:8000/api").rstrip("/")
 MAX_TOOL_ROUNDS = 8
