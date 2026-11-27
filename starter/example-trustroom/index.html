@@ -13,24 +13,25 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 <h1>TrustRoom</h1><div id="where">Connecting to your banking session…</div>
 <div class="examples"><button data-question="Which bills are due in the next 30 days from my private account?">Upcoming bills</button><button data-question="Did I pay my rent in each of the last 3 complete months?">Rent check</button><button data-question="Show my monthly spending over the last 6 complete months as a chart.">Spending chart</button></div>
 <div id="chat" aria-live="polite"></div>
+<button id="attach" type="button" disabled>Attach PDF</button><input id="pdf" type="file" accept="application/pdf,.pdf" hidden>
 <form id="ask"><input id="question" aria-label="Your financial question" placeholder="Ask about your finances…" autocomplete="off" disabled></form>
 <div id="status" class="muted"></div>
 <details><summary>Session details</summary><pre id="context"></pre></details>
 <script>
 const $=id=>document.getElementById(id);
 const host=new URL(document.referrer||location.href).origin;
-let context=null,pending=false,lastAnalysisId=null,activeRequest=null;
+let context=null,pending=false,lastAnalysisId=null,documentAnalysisId=null,activeRequest=null;
 const messages=[];
 function send(type,payload={}){parent.postMessage({protocol:"trustroom",version:1,type,payload},host)}
 window.addEventListener("message",event=>{
  if(event.origin!==host||event.source!==parent||event.data?.protocol!=="trustroom")return;
  if(event.data.type!=="context")return;
  const next=event.data.payload;
- if(context?.access_token!==next.access_token){activeRequest?.abort();messages.length=0;lastAnalysisId=null;$("chat").replaceChildren()}
+ if(context?.access_token!==next.access_token){activeRequest?.abort();messages.length=0;lastAnalysisId=null;documentAnalysisId=null;$("chat").replaceChildren()}
  context=next;
  $("where").textContent=`${context.customer?.first_name||"Your"}’s workspace · banking date ${context.today}`;
  const {access_token,...safe}=context;$("context").textContent=JSON.stringify(safe,null,2);
- $("question").disabled=!access_token||pending;
+ $("question").disabled=!access_token||pending;$("attach").disabled=!access_token||pending;
 });
 send("ready");setTimeout(()=>{if(!context)send("request-context")},500);
 function node(tag,text,parent,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;if(parent)parent.append(n);return n}
@@ -77,6 +78,41 @@ function table(parent,headers,rows){
  for(const cells of rows){const tr=node("tr",undefined,body);for(const cell of cells){const td=node("td",undefined,tr);if(cell instanceof Node)td.append(cell);else td.textContent=String(cell??"")}}
  return t;
 }
+function documentLink(parent,path,label,filename="document.pdf"){
+ if(!/^\/api\/documents\/[a-f0-9]{32}\/content$/.test(path||""))return;
+ const b=node("button",label,parent);b.type="button";
+ b.onclick=async()=>{try{
+  const response=await fetch(path,{headers:{Authorization:"Bearer "+context.access_token}});
+  if(!response.ok)throw new Error("Document unavailable for this session.");
+  const url=URL.createObjectURL(await response.blob()),a=node("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+ }catch(error){show("error",error.message)}};
+}
+function renderDocument(d){
+ const card=node("section",undefined,$("chat"),"result");node("h2",d.filename,card);
+ const f=d.fields;
+ const match=(d.candidates||[]).find(c=>c.payment_id===d.payment_id);
+ const due=match?.due_date||f.due_date;
+ node("p",d.status==="matched"?`Already scheduled as ${d.payment_id} (${f.currency} ${chf(f.amount)}, due ${due?.slice(8,10)}.${due?.slice(5,7)}), no need to pay again`:
+  d.status==="new"?"Not in your scheduled payments yet. No payment was created.":"Possible matches need your confirmation before coverage can include this bill.",card,"notice");
+ table(card,["Field","Extracted value"],Object.entries(f).map(([k,v])=>[k,v??"Not identified"]));
+ for(const candidate of d.candidates||[]){node("p",`${candidate.payment_id} · ${candidate.creditor} · ${candidate.currency} ${chf(candidate.amount)} · ${candidate.due_date}`,card);source(card,"/payments?tab=pending",candidate.payment_id)}
+ node("p",d.reason,card);documentLink(card,d.content_path,"Open document",d.filename);
+}
+async function uploadPDF(file){
+ if(pending||!context?.access_token||!file)return;
+ const token=context.access_token;pending=true;$("attach").disabled=true;$("question").disabled=true;
+ const receipt=startReceipt();activeRequest=new AbortController();
+ try{
+  const form=new FormData();form.append("file",file);form.append("token",token);
+  const response=await fetch("/api/documents/stream",{method:"POST",body:form,signal:activeRequest.signal});
+  const body=await readChatStream(response,step=>{if(token===context?.access_token)receipt.update(step)});
+  if(token!==context?.access_token)return;
+  documentAnalysisId=body.document_analysis_id;lastAnalysisId=null;renderDocument(body.document);receipt.finish(body.receipt);
+  $("status").textContent="Document checked. You can ask about your bills including this letter.";
+ }catch(error){if(token===context?.access_token){show("error",error.message);receipt.finish(error.receipt,true)}}
+ finally{activeRequest=null;pending=false;$("attach").disabled=!context?.access_token;$("question").disabled=!context?.access_token;$("pdf").value=""}
+}
+$("attach").onclick=()=>$("pdf").click();$("pdf").onchange=()=>uploadPDF($("pdf").files[0]);
 function render(result){
  const card=node("section",undefined,$("chat"),"result");node("h2",result.title,card);
  if(result.from_date)node("p",`${result.from_date} to ${result.to_date}${result.account_id?" · "+result.account_id:""}`,card,"muted");
@@ -95,7 +131,7 @@ function render(result){
   table(details,["Date","Description","CHF","Source"],result.items.map(r=>{const box=node("span");source(box,r.source_path,r.booking_id);return[r.date,r.description,chf(r.amount_chf),box]}));
  }else if(result.kind==="upcoming"){
   node("p",`Balance CHF ${chf(result.current_balance_chf)} · Bills CHF ${chf(result.total_chf)} · Remainder CHF ${chf(result.remaining_chf)}`,card);
-  table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
+  table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");documentLink(box,r.source_path,"Open document");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
  }else if(result.kind==="widget_saved"){
   node("p","Snapshot saved to your banking dashboard.",card);source(card,result.source_path,"Open dashboard");send("widgets-changed",{dashboard_id:result.dashboard_id});
  }
@@ -149,11 +185,11 @@ async function readChatStream(response,onStep){
 
 async function ask(question){
  if(pending||!context?.access_token||!question.trim())return;
- const token=context.access_token;pending=true;$("question").disabled=true;$("question").value="";
+ const token=context.access_token;pending=true;$("attach").disabled=true;$("question").disabled=true;$("question").value="";
  messages.push({role:"user",content:question});show("user",question);$("status").textContent="Connecting to TrustRoom…";
  const receipt=startReceipt();activeRequest=new AbortController();
  try{
-  const response=await fetch("/api/chat/stream",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,context,last_analysis_id:lastAnalysisId}),signal:activeRequest.signal});
+  const response=await fetch("/api/chat/stream",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,context,last_analysis_id:lastAnalysisId,document_analysis_id:documentAnalysisId}),signal:activeRequest.signal});
   const body=await readChatStream(response,step=>{if(token===context?.access_token){receipt.update(step);$("status").textContent=step.status==="running"?step.label:$("status").textContent}});
   if(token!==context?.access_token)return;
   lastAnalysisId=body.last_analysis_id||null;
@@ -162,7 +198,7 @@ async function ask(question){
   receipt.finish(body.receipt);
   $("status").textContent=`${body.model} · ${(body.elapsed_ms/1000).toFixed(2)} s`;
  }catch(error){if(token===context?.access_token){show("error",error.message);receipt.finish(error.receipt,true);messages.pop();$("status").textContent="Request failed; you can retry."}}
- finally{activeRequest=null;pending=false;$("question").disabled=!context?.access_token;$("question").focus()}
+ finally{activeRequest=null;pending=false;$("attach").disabled=!context?.access_token;$("question").disabled=!context?.access_token;$("question").focus()}
 }
 $("ask").onsubmit=e=>{e.preventDefault();ask($("question").value)};
 for(const button of document.querySelectorAll("[data-question]"))button.onclick=()=>ask(button.dataset.question);
