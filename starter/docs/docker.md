@@ -29,7 +29,7 @@ Afterwards the services run offline; only the calls to Apertus need internet.
 | Service | Comes from |
 |---|---|
 | `banking-api`, `ocr` | Prebuilt images from GitHub Container Registry (`ghcr.io/tiziano-schacht-ti8m/trustroom-banking-api`, `…/trustroom-ocr`). Compose pulls them on the first start. Their source is not part of this starter. |
-| `banking-frontend`, `mcp-server`, `example-trustroom` | Built locally from the folders in this starter (`banking-frontend/`, `example-mcp/`, `example-trustroom/`), so you can read and change them. The MCP server and the example TrustRoom are also published (`…/trustroom-mcp-server`, `…/trustroom-example`): without `--build`, Compose pulls them on the first start, and your changes only take effect with `--build`. |
+| `banking-frontend`, `mcp-server`, `example-trustroom` | Built locally from `starter/banking-frontend/`, `starter/example-mcp/` and `src/trustroom/`. Our app uses the local tag `apertus-trustroom:local`; use `--build` after changes. The unchanged MCP example is unused by our app. |
 
 ## Services and ports
 
@@ -39,14 +39,14 @@ Afterwards the services run offline; only the calls to Apertus need internet.
 | `banking-api` | http://localhost:8000/api (docs: `/docs`) | Mock REST API, seeded from the CSVs |
 | `mcp-server` | http://localhost:8001/mcp | Example MCP server (one tool) |
 | `ocr` | http://localhost:8002 (docs: `/docs`) | Documents in, Markdown out ([guide](ocr.md)) |
-| `example-trustroom` | http://localhost:3000 | Example TrustRoom (chat with Apertus, with tools when `LLM_TOOL_CALLS=true`). Only starts when named, see below |
+| `example-trustroom` | http://localhost:3000 | Our TrustRoom (chat, uploads, calendar and drafts with Apertus). Starts by default |
 
 ## Start
 
 ```bash
-docker compose up --build                  # everything except the example TrustRoom
+docker compose up --build                  # all services, including our TrustRoom and OCR
 docker compose up banking-api              # API only
-docker compose up --build banking-api banking-frontend mcp-server   # everything except OCR
+docker compose up --build banking-api banking-frontend mcp-server   # dependencies only, without OCR or TrustRoom
 ```
 
 `--build` rebuilds the locally built services (frontend, MCP server, example TrustRoom) after you change them. The
@@ -74,20 +74,21 @@ API calls need the customer's token from `POST /api/auth/login` (`Authorization:
 Point the e-banking at your own solution. It appears in the header panel and on `/trustroom`:
 
 ```bash
-TRUSTROOM_URL=http://localhost:3000 docker compose up
+docker compose up --build
 ```
 
 The URL must be reachable from your **browser**, not just from inside Docker. Protocol and page IDs:
 [trustroom-panel-context.md](trustroom-panel-context.md). Dashboard widgets: [custom-widgets.md](custom-widgets.md).
 
-To see a working solution first, start the example TrustRoom. It needs an Apertus key in
-`example-trustroom/.env` (see [its README](../example-trustroom/README.md)):
+Our TrustRoom needs an Apertus key in `src/trustroom/.env` at the repository root
+(see [its README](../../src/trustroom/README.md)). From `starter/`, configure it before startup:
 
 ```bash
-TRUSTROOM_URL=http://localhost:3000 docker compose up --build banking-api banking-frontend mcp-server example-trustroom
+docker compose up --build
 ```
 
-A plain `docker compose up` doesn't start the example, so port 3000 stays free for your own solution.
+A plain `docker compose up` starts our TrustRoom on port 3000 too. Stop it with
+`docker compose stop example-trustroom` before running the host backend.
 
 ## Reset the demo data
 
@@ -137,10 +138,9 @@ docker compose down                        # stop and remove the containers
   network error on start): leftover containers from an earlier run still point at an outdated Compose network.
   Remove the containers and the network, then start again:
   ```bash
-  docker compose --profile example down --remove-orphans
-  TRUSTROOM_URL=http://localhost:3000 docker compose up --build banking-api banking-frontend mcp-server example-trustroom
+  docker compose down --remove-orphans
+  docker compose up --build
   ```
-  `--profile example` is needed so that `down` also removes the example TrustRoom container. If the error comes back
-  after this, restart Docker Desktop.
+  If the error comes back after this, restart Docker Desktop.
 - **UI shows no data:** check that `banking-api` is running and `http://localhost:8000/api` answers in your browser.
 - **Free disk space:** `docker system prune` removes unused images and build cache.

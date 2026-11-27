@@ -18,14 +18,14 @@ The first start downloads several GB, including the CPU OCR models.
 ```bash
 git clone https://github.com/jswld/apertus-hack.git
 cd apertus-hack/starter
-cp example-trustroom/.env.example example-trustroom/.env
+cp ../src/trustroom/.env.example ../src/trustroom/.env
 # In the editor: set LLM_API_KEY to your key, LLM_NAME=apertus-v1-5-70b,
 # LLM_BASE_URL=https://gateway.keera.ch/api/v1 and LLM_TOOL_CALLS=true.
-"${EDITOR:-nano}" example-trustroom/.env
+"${EDITOR:-nano}" ../src/trustroom/.env
 docker compose up --build
 ```
 
-The key stays in the git-ignored `starter/example-trustroom/.env` and is never committed or
+The key stays in the git-ignored `src/trustroom/.env` and is never committed or
 sent to the browser. Supported tool-capable model IDs are `apertus-v1-5-70b` and
 `apertus-v1-5-8b`. Never use `-thinking` models: they do not support the required tool calls.
 Compose sets `LLM_NAME=apertus-v1-5-70b` explicitly, overriding the template's 8B value;
@@ -61,7 +61,7 @@ After the demo setup, from `starter/`, stop the container backend and run Python
 ```bash
 docker compose stop example-trustroom
 docker compose up -d banking-api banking-frontend ocr
-cd example-trustroom
+cd ../src/trustroom
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 set -a
@@ -73,7 +73,7 @@ BANKING_API_URL=http://localhost:8000/api OCR_URL=http://localhost:8002 \
 
 Keep `LLM_TOOL_CALLS=true` and use a non-thinking Apertus model. Reload the banking UI to use
 the host backend. Stop uvicorn before returning to `docker compose up --build` in `starter/`.
-See [the application README](starter/example-trustroom/README.md) for tools and verification.
+See [the application README](src/trustroom/README.md) for tools and verification.
 
 ## 🎯 The Challenge
 
@@ -91,7 +91,7 @@ Check our resources & tools page for detailed information:
 
 ## The structure
 
-Keep the template files and directories; the current application extends the starter in place.
+Keep the files and directories as shown below; don't rename or move the required template files.
 
 | Path | What it is |
 | --- | --- |
@@ -99,8 +99,8 @@ Keep the template files and directories; the current application extends the sta
 | `technical_report.md` | The deeper write-up: architecture, evaluation, limitations |
 | `challenge_description.md` | Complete Challenge description incl. deliverables 
 | `LICENSE` | Apache-2.0 |
-| `src/` | Reserved template application directory |
-| `starter/example-trustroom/` | Current application: chat, upload, calendar and drafts |
+| `src/` | Your code |
+| `src/trustroom/` | Current application: chat, upload, calendar and drafts |
 | `starter/docker-compose.yml` | Runnable demo stack |
 
 ## Environment

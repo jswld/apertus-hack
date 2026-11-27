@@ -81,7 +81,7 @@ COPY app.py index.html forecast.py forecast.js ./
 
 ## 5. Checks after integrating
 
-- `pytest starter/example-trustroom/tests -q` (the calendar tests are offline: `tests/test_forecast.py`).
+- `pytest src/trustroom/tests -q` (the calendar tests are offline: `tests/test_forecast.py`).
 - In the e-banking as Daniela: ask for bills until 23.12, open the calendar, check "Known: CHF 124.96 left on 23.12"
   with everyday spending off, first tight day 10.12 with it on (CHF 64.60/day).
 - Live sentence check: `python eval/forecast_interpret_live.py --url http://localhost:3000`.

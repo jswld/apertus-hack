@@ -26,13 +26,13 @@ services:
       - "8001:8001"
 
   example-trustroom:
-    build: ./example-trustroom
+    build: ../src/trustroom
     image: apertus-trustroom:local
     ports:
       - "3000:3000"
-    # LLM_BASE_URL, LLM_API_KEY, LLM_NAME (see example-trustroom/.env.example)
+    # LLM_BASE_URL, LLM_API_KEY, LLM_NAME (see ../src/trustroom/.env.example)
     env_file:
-      - example-trustroom/.env
+      - ../src/trustroom/.env
     environment:
       # Seen from inside the container, so the compose service names, not localhost.
       BANKING_API_URL: "http://banking-api:8000/api"

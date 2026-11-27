@@ -364,7 +364,7 @@ async def live_demo(output):
         response = await http.post(f"{api}/auth/login", json={"username": "daniela", "password": "daniela2026"})
         response.raise_for_status()
         token = response.json()["token"]
-    root = Path(__file__).resolve().parents[2] / "resources/Demodaten/Dokumente"
+    root = Path(__file__).resolve().parents[3] / "starter/resources/Demodaten/Dokumente"
     path = root / "P3_Daniela_Ruegg" / FILENAME
     result = await documents.analyse_document(token, path.read_bytes(), path.name)
     Path(output).write_text(json.dumps(result, ensure_ascii=False, indent=2))
@@ -393,7 +393,7 @@ async def live_evaluate(output):
     from dotenv import load_dotenv
 
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-    root = Path(__file__).resolve().parents[2] / "resources/Demodaten/Dokumente"
+    root = Path(__file__).resolve().parents[3] / "starter/resources/Demodaten/Dokumente"
     supplied = sorted(root.rglob("*.pdf"))
     assert {p.name for p in supplied} == set(EXPECTED), "Sample set changed; check fixtures first"
     assert {p.name for p in FIXTURE_ROOT.glob("*.pdf")} == {c["filename"] for c in SYNTHETIC["cases"]}
