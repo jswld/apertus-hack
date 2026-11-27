@@ -13,6 +13,16 @@ banking = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(banking)
 
 
+
+@pytest.fixture(autouse=True)
+def stub_timeframe_service_for_tool_unit_tests(monkeypatch):
+    # Existing tool-loop unit tests isolate inference. Live period planning is
+    # exercised in the browser; dedicated policy tests override this stub below.
+    async def no_time_constraint(history, context):
+        return banking.TimeframePlan(kind="mixed_or_other", needs_date=False)
+    monkeypatch.setattr(banking, 'plan_timeframe', no_time_constraint)
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -62,19 +72,24 @@ def test_incomplete_pagination_never_reports_partial_total(monkeypatch):
         run(banking.get_transactions('token', '2026-10-01', '2026-10-31'))
 
 
-def test_future_balance_uses_only_selected_account_and_exact_chf(monkeypatch):
+@pytest.mark.parametrize('balance,remaining,covered,running', [
+    ('100.30','50.00',True,['100.20','50.00']),
+    ('10.30','-40.00',False,['10.20','-40.00']),
+])
+def test_future_balance_uses_only_selected_account_and_exact_chf(monkeypatch,balance,remaining,covered,running):
     async def api(token, path, params=None):
         assert token == 'bob-token'
         if path == '/accounts':
-            return {'items': [{'account_id': 'CURRENT', 'type': 'current', 'current_balance_chf': '100.30'},
+            return {'items': [{'account_id': 'CURRENT', 'type': 'current', 'current_balance_chf': balance},
                               {'account_id': 'CHILD', 'type': 'savings', 'current_balance_chf': '5000'}]}
         assert path == '/upcoming-payments' and params['account'] == 'CURRENT'
         return {'items': [dict(due_date='2026-12-01', source_id='PAY-1', type='qr_bill', payee_name='Dentist', amount='0.10', currency='CHF'),
                           dict(due_date='2026-12-02', source_id='SO-1', type='standing_order', payee_name='Rent', amount='50.20', currency='CHF')]}
     monkeypatch.setattr(banking, 'bank_get', api)
     r = run(banking.get_upcoming_payments('bob-token', '2026-11-27', '2026-12-26', 'CURRENT'))
-    assert r['total_chf'] == '50.30' and r['remaining_chf'] == '50.00'
-    assert [i['remaining_chf'] for i in r['items']] == ['100.20', '50.00']
+    assert r['total_chf'] == '50.30' and r['remaining_chf'] == remaining
+    assert r['listed_bills_covered'] is covered
+    assert [i['remaining_chf'] for i in r['items']] == running
     assert not any('booking_id' in i for i in r['items'])
     assert r['items'][0]['source_path'] == '/payments?tab=pending'
 
@@ -575,3 +590,55 @@ def test_unpresented_historical_candidates_are_not_displayed_or_saved(monkeypatc
     assert response.status_code==200
     assert response.json()['results']==[]
     assert 'No widget was saved' in response.json()['reply']
+
+
+def test_unknown_event_date_returns_apertus_clarification_before_any_data_query(monkeypatch):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    async def api(token, path, params=None):
+        assert path in ('/customer','/system/info')
+        return {'first_name':'Verified','last_name':'Customer'} if path == '/customer' else {'today':'2026-11-27'}
+    async def plan(history, context):
+        return banking.TimeframePlan(kind='future_period', needs_date=True, question='When do you expect the next event?')
+    async def no_query(*args, **kwargs): pytest.fail('No banking analysis before the missing date is supplied')
+    monkeypatch.setattr(banking,'bank_get',api)
+    monkeypatch.setattr(banking,'plan_timeframe',plan)
+    monkeypatch.setattr(banking,'complete',no_query)
+    response=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Will my funds last until the next event?'}],
+        'context':{'access_token':'actual'}})
+    body=response.json()
+    assert response.status_code==200 and body['results']==[] and body['tools']==[]
+    assert body['reply']=='When do you expect the next event?'
+
+
+def test_resolved_period_rejects_wrong_tool_and_silent_default_range(monkeypatch):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    async def api(token, path, params=None):
+        return {'first_name':'Verified','last_name':'Customer'} if path == '/customer' else {'today':'2026-11-27'}
+    async def plan(history, context):
+        return banking.TimeframePlan(kind='future_period',needs_date=False,from_date='2026-11-27',to_date='2026-12-23')
+    replies=iter([fake_tool_message('get_transactions'),
+        fake_tool_message('get_upcoming_payments','{"from_date":"2026-11-27","to_date":"2026-12-26","account_id":"PRIVATE"}'),
+        fake_tool_message('get_upcoming_payments','{"from_date":"2026-11-27","to_date":"2026-12-23","account_id":"PRIVATE"}'),
+        SimpleNamespace(content='The listed bills have been checked.',tool_calls=None)])
+    async def complete(messages, tools):
+        assert {t['function']['name'] for t in tools} == {'get_accounts','get_upcoming_payments'}
+        return next(replies)
+    calls=[]
+    async def run_tool(name,args,token):
+        calls.append((name,args,token))
+        return banking.remember(token,{'kind':'upcoming','items':[{'amount_chf':'10.00'}]})
+    monkeypatch.setattr(banking,'bank_get',api)
+    monkeypatch.setattr(banking,'plan_timeframe',plan)
+    monkeypatch.setattr(banking,'complete',complete)
+    monkeypatch.setattr(banking,'run_tool',run_tool)
+    response=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Use the date I confirmed for the bill check.'}],
+        'context':{'access_token':'actual'}})
+    assert response.status_code==200
+    assert len(calls)==1 and calls[0][0]=='get_upcoming_payments'
+    assert calls[0][1]['to_date']=='2026-12-23' and calls[0][2]=='actual'

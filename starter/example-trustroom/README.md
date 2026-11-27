@@ -33,6 +33,16 @@ Keep `TRUSTROOM_URL=http://localhost:3000` on the banking frontend. Refresh
 Model selection remains in `.env`; the non-thinking 8B model can be substituted later.
 No MCP changes or tools are required for these banking queries.
 
+## Request planning
+
+For read requests, the configured Apertus model first resolves a small structured time constraint:
+historical period, future period, newest records, or mixed/other. An unspecified personal event
+date produces an Apertus-written clarification before analysis. Period plans select appropriate
+read tools and their exact date bounds are enforced server-side. Mixed requests retain the full
+read workflow. Widget consent detection is unchanged and separate from this step.
+Upcoming results include a code-calculated `listed_bills_covered` flag; it concerns listed bills
+only, never unmodelled living costs. This planning call is included in the displayed response time.
+
 ## Tools and outputs
 
 - `get_accounts`: account purposes and current balances; current-account total is computed in code.

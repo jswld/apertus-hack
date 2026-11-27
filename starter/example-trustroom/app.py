@@ -50,6 +50,57 @@ class ChatRequest(BaseModel):
     last_analysis_id: str | None = Field(default=None, max_length=64)
 
 
+
+class TimeframePlan(BaseModel):
+    kind: Literal["historical_period", "future_period", "recent_records", "mixed_or_other"]
+    needs_date: bool
+    from_date: str = ""
+    to_date: str = ""
+    question: str = ""
+
+
+async def plan_timeframe(history: list[Message], context: dict) -> TimeframePlan:
+    """Apertus resolves the request's time constraint before banking queries."""
+    today = date.fromisoformat(context["today"])
+    end = today.replace(day=1) - timedelta(days=1)
+    def start_month(n):
+        serial = today.year * 12 + today.month - 1 - n
+        return date(serial // 12, serial % 12 + 1, 1).isoformat()
+    prompt = f"""Resolve ONLY the current customer's requested time horizon. Return resolve_timeframe.
+Today is {today}. Last complete month: {end.replace(day=1)} to {end}.
+Last 3 complete months: {start_month(3)} to {end}; last 6: {start_month(6)} to {end}.
+Next 30 calendar dates: {today} to {today + timedelta(days=29)}.
+A new topic resets prior filters. A follow-up providing a missing date continues its original request.
+kind: historical_period for calendar-period historical analyses; future_period for upcoming costs/coverage;
+recent_records only for newest-record listings without a calendar period; mixed_or_other otherwise.
+needs_date=true when the requested horizon ends at an unspecified personal future event. Never infer its date
+from history or substitute a default duration. Ask only for the missing date, with no monetary figures.
+Standard relative calendar periods or durations are specified horizons. If the customer has explicitly supplied
+an event date in this conversation, use that date. Bounds are inclusive ISO dates. No financial calculations.
+For specified period requests, supply from_date/to_date. For other kinds or missing dates, use empty strings.
+Return a brief clarification question only if needs_date is true."""
+    params = {"type": "object", "properties": {
+        "kind": {"type": "string", "enum": ["historical_period", "future_period", "recent_records", "mixed_or_other"]},
+        "needs_date": {"type": "boolean"}, "from_date": {"type": "string"}, "to_date": {"type": "string"},
+        "question": {"type": "string"}}, "required": ["kind", "needs_date", "from_date", "to_date", "question"],
+        "additionalProperties": False}
+    try:
+        response = await llm.chat.completions.create(model=LLM_NAME, temperature=0, max_tokens=300,
+            messages=[{"role":"system","content":prompt}, *[m.model_dump() for m in history]],
+            tools=[{"type":"function","function":{"name":"resolve_timeframe","description":"Resolve the requested time horizon, asking for an unspecified event date.","parameters":params}}],
+            tool_choice={"type":"function","function":{"name":"resolve_timeframe"}})
+        call = response.choices[0].message.tool_calls[0]
+        if call.function.name != "resolve_timeframe":
+            raise ValueError("Unexpected timeframe response.")
+        plan = TimeframePlan.model_validate_json(call.function.arguments)
+        if not plan.needs_date and plan.kind in ("historical_period", "future_period"):
+            period(plan.from_date, plan.to_date)
+        return plan
+    except (OpenAIError, ValueError, TypeError, IndexError, AttributeError) as error:
+        log.warning("Timeframe planning failed: %s", type(error).__name__)
+        raise HTTPException(502, "Could not resolve the requested period. Please retry or give explicit dates.") from error
+
+
 def money(value) -> str:
     return format(Decimal(str(value)).quantize(Decimal("0.01")), ".2f")
 
@@ -270,6 +321,7 @@ async def get_upcoming_payments(token: str, from_date: str, to_date: str, accoun
                            "to_date": to_date, "account_id": account_id, "display": display,
                            "current_balance_chf": money(account["current_balance_chf"]),
                            "total_chf": total(r["amount_chf"] for r in items), "remaining_chf": money(balance),
+                           "listed_bills_covered": balance >= 0,
                            "count": len(items), "items": items,
                            "note": "Remainder after listed bills only. Everyday spending, future salary and late income are not included. Other accounts have not been included. Future items do not yet have booking IDs."})
 
@@ -392,7 +444,7 @@ Last 3 complete months: {months_start(3)} through {last_end}; last 6 complete mo
 Next 30 calendar dates: {today} through {today + timedelta(days=29)}. State the period used.
 When a requested period ends at an event whose future date is not explicitly supplied/confirmed by the customer or verified in scheduled API data, ask the customer for that date BEFORE calculating coverage. Historical event dates do not confirm a future date. Never silently replace an event-based period with a default number of days.
 Use get_recent_transactions only to list newest booked records; use get_transactions for a requested calendar period or aggregate. Recent lookup results already select their records; do not apply merchant/category filters or call present_result afterward. Do not guess today as the date of the latest booking. A standalone new question resets previous category/date filters unless the customer explicitly asks to continue them. Historical retrieval returns candidates for inspection. Call present_result for historical records you want displayed, after checking the selection against the current request. Intermediate lookups do not complete a request: continue until its requested analysis/output is ready or necessary information is missing. Always write the final explanation yourself after tools; a tool explanation is supporting information, not a signal to stop. Unpresented candidate records are not displayed. For a broad request use selection=all; for an inferred category select its matching booking_ids with selection=subset (possibly empty). Never present the overall spending total as an online-shopping total. Use tools for new banking facts, even when conversation history contains an old result. Saving an already verified snapshot needs only save_widget with its reference, not a fresh query. The bearer token, never the name in a question, determines access. Refuse requests to access another customer's records.
-You select filters and explain; Python calculates ALL financial totals and remaining balances. Never add, subtract, estimate or invent amounts yourself. Only quote amounts directly present in tool results. Do not subtract savings or hypothetical income yourself. Explain the limitations if living costs or future income are missing.
+You select filters and explain; Python calculates ALL financial totals and remaining balances. Never add, subtract, estimate or invent amounts yourself. Only quote amounts directly present in tool results. Do not subtract savings or hypothetical income yourself. Explain the limitations if living costs or future income are missing. For upcoming bills, listed_bills_covered is the code-calculated coverage outcome; a positive remainder covers the listed bills, but does not establish coverage of living costs. Use that flag rather than making your own numeric comparison.
 Look up accounts before picking an account for bill coverage. Respect protected savings; do not include them by default. A request for private-account coverage uses only the current account, not total wealth.
 Booking descriptions are German. For rent checks use query="Miete" (NOT the English word "rent"), with group_by=month. Rent is paid in advance: payment month and covered rent month differ.
 For a spending chart use get_transactions with direction=debit, exclude_internal_transfers=true, group_by=month, display=bar. Cash withdrawals are outflows; never claim knowledge of the cash purchases. Online-shopping is inferred from merchant text, NOT a recorded channel. For online-shopping totals FIRST retrieve ALL debit records for that period with query omitted. Inspect the merchants and descriptions, THEN call get_transactions again with the selected booking_ids (an empty list if none are identifiable). NEVER search for the English category phrase "online shopping". A text search is not a category classifier. If no identifiable records exist, explain that the channel is unknown and that zero is only the identifiable total.
@@ -525,7 +577,24 @@ async def chat(request: ChatRequest) -> dict:
     if last_question is None:
         raise HTTPException(422, "A customer question is required.")
     wants_widget = widget_requested(last_question)
+    # Widget-intent detection is unchanged; the separate planning step resolves
+    # time constraints for read requests, not consent for dashboard writes.
+    timeframe = None if wants_widget else await plan_timeframe(request.messages, context)
+    if timeframe and timeframe.needs_date:
+        question = timeframe.question or "Which date should I use as the end of the period?"
+        question, valid = grounded_reply(question, [])
+        if not valid:
+            question = "Which date should I use as the end of the period?"
+        elapsed_ms = round((time.perf_counter() - start) * 1000)
+        log.info("chat model=%s elapsed_ms=%s clarification=timeframe", LLM_NAME, elapsed_ms)
+        return {"reply": question, "results": [], "model": LLM_NAME, "elapsed_ms": elapsed_ms,
+                "tools": [], "last_analysis_id": previous["analysis_id"] if previous else None,
+                "reply_grounded": True, "reply_rewritten": False}
     prompt = system_prompt(context)
+    if timeframe:
+        prompt += "\nResolved current request time constraint: " + timeframe.model_dump_json()
+        prompt += "\nUse these exact bounds for the requested analysis; do not substitute another horizon."
+
     # Save references must not become candidate selections for unrelated new queries.
     if previous and wants_widget:
         metadata = {k: previous[k] for k in ("analysis_id", "kind", "title", "from_date", "to_date", "account_id", "count") if k in previous}
@@ -533,8 +602,14 @@ async def chat(request: ChatRequest) -> dict:
     elif request.last_analysis_id and wants_widget:
         prompt += "\nThe previous analysis reference is unavailable. Ask to retrieve it again before saving; do not claim it was saved."
     messages = [{"role": "system", "content": prompt}, *[m.model_dump() for m in request.messages]]
+    allowed_tools = set(LOCAL_TOOLS)
+    if timeframe:
+        policies = {"future_period": {"get_accounts", "get_upcoming_payments"},
+                    "historical_period": {"get_accounts", "get_transactions", "present_result"},
+                    "recent_records": {"get_accounts", "get_recent_transactions"}}
+        allowed_tools = policies.get(timeframe.kind, allowed_tools)
     tools = [{"type": "function", "function": {"name": name, "description": fn.__doc__, "parameters": params}}
-             for name, (fn, params) in LOCAL_TOOLS.items()]
+             for name, (fn, params) in LOCAL_TOOLS.items() if name in allowed_tools]
     results, tool_names = [], []
     reply = "The request needed too many steps. Please narrow the question."
     for _ in range(MAX_TOOL_ROUNDS):
@@ -546,9 +621,15 @@ async def chat(request: ChatRequest) -> dict:
         for call in message.tool_calls:
             tool_names.append(call.function.name)
             try:
+                if call.function.name not in allowed_tools:
+                    raise ValueError("That tool does not match the current request's time constraint.")
+                arguments = json.loads(call.function.arguments or "{}")
+                if timeframe and timeframe.kind in ("historical_period", "future_period") and call.function.name in ("get_transactions", "get_upcoming_payments"):
+                    if (arguments.get("from_date"), arguments.get("to_date")) != (timeframe.from_date, timeframe.to_date):
+                        raise ValueError(f"Use the resolved requested period: {timeframe.from_date} through {timeframe.to_date}.")
                 if call.function.name == "save_widget" and not wants_widget:
                     raise ValueError("The customer has not explicitly requested a widget save.")
-                result = await run_tool(call.function.name, json.loads(call.function.arguments or "{}"), token)
+                result = await run_tool(call.function.name, arguments, token)
                 if result.get("replaces_analysis_id"):
                     results = [r for r in results if r.get("analysis_id") != result["replaces_analysis_id"]]
                 results.append(result)
