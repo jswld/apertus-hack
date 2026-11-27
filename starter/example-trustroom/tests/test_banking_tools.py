@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -513,7 +514,13 @@ def test_grounding_repair_preserves_clarification_and_verified_cards(monkeypatch
         if len(calls)==2:
             return SimpleNamespace(content='When is the event? Your balance is CHF 999.99.',tool_calls=None)
         assert len(calls)==3 and tools == []
-        assert 'Preserve any question' in messages[-1]['content']
+        assert [m['role'] for m in messages] == ['system','user']
+        assert 'Preserve any question' in messages[0]['content']
+        body=json.loads(messages[1]['content'])
+        assert body['customer_question']=='Can my account cover costs until the next event?'
+        assert body['verified_results'][0]['kind']=='accounts'
+        assert '999.99' in body['rejected_draft']
+        assert all('tool_calls' not in m and 'tool_call_id' not in m for m in messages)
         if repair_state=='unavailable': raise HTTPException(502,'Inference unavailable')
         return SimpleNamespace(content=('When is the event expected?' if repair_state=='valid'
                                         else 'Your balance is CHF 999.99.'),tool_calls=None)
@@ -642,3 +649,85 @@ def test_resolved_period_rejects_wrong_tool_and_silent_default_range(monkeypatch
     assert response.status_code==200
     assert len(calls)==1 and calls[0][0]=='get_upcoming_payments'
     assert calls[0][1]['to_date']=='2026-12-23' and calls[0][2]=='actual'
+
+
+def test_rejected_amount_log_does_not_include_draft_or_token(caplog):
+    draft='Private bearer secret-token. The amount is CHF 999.99.'
+    reply,valid=banking.grounded_reply(draft,[])
+    assert not valid and 'below' not in reply.lower()
+    assert [r.getMessage() for r in caplog.records] == ['rejected_amount=999.99']
+    assert 'secret-token' not in caplog.text and 'Private bearer' not in caplog.text
+
+
+def test_repair_summary_is_compact_and_excludes_authentication_and_tool_history():
+    result={'kind':'upcoming','current_balance_chf':'100.00','total_chf':'90.00','remaining_chf':'10.00',
+            'listed_bills_covered':True,'items':[{'private_description':'do not copy'}]*1000,
+            'access_token':'secret-token','analysis_id':'opaque-reference'}
+    messages=banking.repair_request('Can the bills be covered?',[result],'Unsupported CHF 999.99.')
+    assert [m['role'] for m in messages]==['system','user']
+    assert len(json.dumps(messages))<2000
+    assert 'secret-token' not in json.dumps(messages) and 'opaque-reference' not in json.dumps(messages)
+    assert 'private_description' not in json.dumps(messages)
+    summary=json.loads(messages[1]['content'])['verified_results'][0]
+    assert summary['listed_bills_covered'] is True and summary['remaining_chf']=='10.00'
+
+
+def test_empty_model_reply_without_cards_has_truthful_fallback(monkeypatch):
+    monkeypatch.setattr(banking,'LLM_NAME','apertus-v1-5-70b')
+    monkeypatch.setattr(banking,'LLM_BASE_URL','https://example.invalid')
+    monkeypatch.setattr(banking,'LLM_API_KEY','test-only')
+    async def api(token,path,params=None):
+        return {'first_name':'Verified','last_name':'Customer'} if path=='/customer' else {'today':'2026-11-27'}
+    async def complete(messages,tools): return SimpleNamespace(content=None,tool_calls=None)
+    monkeypatch.setattr(banking,'bank_get',api)
+    monkeypatch.setattr(banking,'complete',complete)
+    body=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Can you explain this?'}],
+        'context':{'access_token':'actual'}}).json()
+    assert body['results']==[]
+    assert 'below' not in body['reply'].lower() and 'could not verify' in body['reply']
+
+
+@pytest.mark.parametrize('requires_subset',[False,True])
+@pytest.mark.parametrize('save_as_widget',[False,True])
+def test_skipped_selection_defaults_to_all_only_for_broad_historical_queries(monkeypatch,requires_subset,save_as_widget):
+    monkeypatch.setattr(banking,'LLM_NAME','apertus-v1-5-70b')
+    monkeypatch.setattr(banking,'LLM_BASE_URL','https://example.invalid')
+    monkeypatch.setattr(banking,'LLM_API_KEY','test-only')
+    rows=[booking('B1','-12.00',day='2026-05-02'),booking('B2','-24.00',day='2026-06-03')]
+    async def api(token,path,params=None):
+        assert token=='actual'
+        if path=='/customer': return {'first_name':'Verified','last_name':'Customer'}
+        if path=='/system/info': return {'today':'2026-11-27'}
+        if path=='/standing-orders': return {'items':[]}
+        if path=='/dashboards': return {'items':[{'id':'D1','is_default':True}]}
+        assert path=='/bookings'
+        return {'items':rows,'total':2}
+    async def plan(history,context):
+        return banking.TimeframePlan(kind='historical_period',needs_date=False,
+            from_date='2026-05-01',to_date='2026-10-31',requires_subset=requires_subset)
+    replies=iter([fake_tool_message('get_transactions',json.dumps({'from_date':'2026-05-01',
+        'to_date':'2026-10-31','direction':'debit','group_by':'month','display':'bar'})),
+        SimpleNamespace(content='The requested analysis is ready.',tool_calls=None)])
+    async def complete(messages,tools): return next(replies)
+    async def post(token,path,payload):
+        assert token=='actual' and path=='/dashboards/D1/widgets'
+        assert payload['custom']['spec']['data'][0]['value']==12.0
+        return {'id':'W1'}
+    monkeypatch.setattr(banking,'bank_post',post)
+    monkeypatch.setattr(banking,'bank_get',api)
+    monkeypatch.setattr(banking,'plan_timeframe',plan)
+    monkeypatch.setattr(banking,'complete',complete)
+    body=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':('Create a widget of the requested historical chart.' if save_as_widget else 'Show the requested historical chart.')}],
+        'context':{'access_token':'actual'}}).json()
+    if requires_subset:
+        assert body['results']==[]
+    else:
+        result=body['results'][0]
+        assert result['selection']=='all' and result['selection_defaulted'] is True
+        assert result['debit_chf']=='36.00' and result['count']==2 and result['display']=='bar'
+        assert [m['debit_chf'] for m in result['months']]==['12.00','24.00','0.00','0.00','0.00','0.00']
+        assert {i['booking_id'] for i in result['items']}=={'B1','B2'}
+        assert body['last_analysis_id']==result['analysis_id']
+        assert any(r['kind']=='widget_saved' for r in body['results']) is save_as_widget

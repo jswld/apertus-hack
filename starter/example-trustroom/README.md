@@ -57,8 +57,10 @@ only, never unmodelled living costs. This planning call is included in the displ
 - `present_result`: Apertus explicitly selects all retrieved records or an identifiable subset.
   Python recomputes totals and chart data from that selection; it cannot add unverified booking IDs.
   Retrieval and selection never end the tool loop automatically: Apertus can inspect records,
-  continue the analysis and then write its explanation. Unpresented historical candidates are
-  neither displayed nor automatically saved.
+  continue the analysis and then write its explanation. The Apertus plan marks whether an inferred
+  category subset is needed. For broad analyses, an omitted `present_result` defaults to `selection=all`
+  in code. Requests that skipped early period planning reuse the planner to decide whether a subset
+  is needed. Unselected category candidates remain hidden and cannot be auto-saved.
 - `get_upcoming_payments`: inclusive period and one selected account. Computes a dated balance
   after each bill and a remainder. Everyday spending and future income are explicitly excluded.
 - `save_widget`: saves a code-built snapshot from a short-lived analysis reference owned by the
@@ -70,7 +72,10 @@ only, never unmodelled living costs. This planning call is included in the displ
 The interface renders deterministic result cards, source buttons and monthly bar charts;
 financial arithmetic never depends on model-generated calculations. Financial amounts in the
 reply are checked against tool results. If unsupported monetary figures appear, Apertus gets one
-rewrite attempt without monetary amounts, preserving clarifying questions and limitations. The
+rewrite attempt without monetary amounts, preserving clarifying questions and limitations. This is
+a fresh two-message request containing one instruction, the current question, a compact verified
+summary and the rejected draft, with no tool-message history. The guard logs only the rejected
+amount, never authentication context or draft text. Empty-result fallbacks do not refer to cards below. The
 rewritten reply is checked again; an unsafe or failed rewrite retains the neutral fallback and
 verified cards. Widget saves require an explicit customer request, and the server confirms that the
 write succeeded before reporting a save. Exact model interpretation remains an evaluation concern.
