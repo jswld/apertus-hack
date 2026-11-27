@@ -216,3 +216,63 @@ def test_present_selection_recalculates_totals_and_rejects_foreign_ids():
         run(banking.present_result('owner', result['analysis_id'], 'subset', ['OTHER'], ''))
     with pytest.raises(ValueError, match="customer's session"):
         run(banking.present_result('other-owner', result['analysis_id'], 'all', [], ''))
+
+
+def test_latest_records_include_date_ties_and_internal_transfers(monkeypatch):
+    rows = [booking('B9', '-10.00', 'debit_card', day='2026-11-26'),
+            booking('B10', '50.00', 'account_transfer', day='2026-11-26')]
+    calls = []
+    async def api(token, path, params=None):
+        assert token == 'owner'
+        assert path == '/bookings'
+        calls.append(params)
+        if params['sort'] == '-booking_date':
+            assert 'from' not in params and 'to' not in params
+            return {'items': rows[:1], 'total': 5}
+        assert params['from'] == params['to'] == '2026-11-26'
+        return {'items': rows, 'total': 2}
+    monkeypatch.setattr(banking, 'bank_get', api)
+    r = run(banking.get_recent_transactions('owner'))
+    assert r['count'] == 2 and r['same_day_ties_included']
+    assert {i['booking_id'] for i in r['items']} == {'B9','B10'}
+    assert r['selection'] == 'all' and not r['excluded_internal_transfers']
+    assert 'cannot tell which happened last' in r['explanation']
+    assert '2026-11-26' in r['explanation'] and 'today' not in r['explanation']
+    assert r['debit_chf'] == '10.00' and r['credit_chf'] == '50.00'
+    assert 'purchase-channel filter' in r['note']
+    assert len(calls) == 2
+
+
+def test_recent_query_preserves_account_and_direction(monkeypatch):
+    async def api(token, path, params=None):
+        if path == '/accounts':
+            return {'items':[{'account_id':'ANY-ACCOUNT','type':'current'}]}
+        assert path == '/bookings'
+        assert params['account'] == 'ANY-ACCOUNT' and params['direction'] == 'credit'
+        return {'items':[booking('B1','12.00','salary',day='2026-11-25')], 'total':1}
+    monkeypatch.setattr(banking,'bank_get',api)
+    r=run(banking.get_recent_transactions('any-token',count=5,account_id='ANY-ACCOUNT',direction='credit'))
+    assert r['count']==1 and r['items'][0]['amount_chf']=='12.00'
+
+
+def test_recent_request_validates_count():
+    for count in [0,101,True,'1']:
+        with pytest.raises(ValueError):
+            run(banking.get_recent_transactions('token',count=count))
+
+
+
+def test_account_type_resolution_is_token_scoped_and_ambiguous_savings_refused(monkeypatch):
+    async def api(token, path, params=None):
+        assert token=='owner' and path=='/accounts'
+        return {'items':[{'account_id':'ACTUAL-CURRENT','type':'current'},
+                         {'account_id':'S1','type':'savings'}, {'account_id':'S2','type':'savings'}]}
+    monkeypatch.setattr(banking,'bank_get',api)
+    assert run(banking.resolve_account_id('owner','current'))=='ACTUAL-CURRENT'
+    with pytest.raises(ValueError, match='ambiguous'):
+        run(banking.resolve_account_id('owner','savings'))
+
+
+def test_grounding_accepts_a_debits_charge_magnitude():
+    reply, grounded=banking.grounded_reply('Your Lidl debit was CHF 48.51.', [{'items':[{'amount_chf':'-48.51'}]}])
+    assert grounded and '48.51' in reply

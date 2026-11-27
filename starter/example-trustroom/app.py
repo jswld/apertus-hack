@@ -173,6 +173,64 @@ async def get_transactions(token: str, from_date: str, to_date: str, account_id:
     return remember(token, result)
 
 
+async def resolve_account_id(token: str, selector: str) -> str:
+    """Resolve only against accounts visible to this token; account types must be unambiguous."""
+    accounts = (await bank_get(token, "/accounts"))["items"]
+    compact = selector.replace(" ", "").casefold()
+    exact = [a for a in accounts if a["account_id"].casefold() == compact
+             or (a.get("iban") or "").replace(" ", "").casefold() == compact]
+    if len(exact) == 1:
+        return exact[0]["account_id"]
+    typed = [a for a in accounts if a.get("type", "").casefold() == compact]
+    if len(typed) == 1:
+        return typed[0]["account_id"]
+    raise ValueError("Account selector is unknown or ambiguous. Call get_accounts and use an actual account_id, or omit account_id for all accounts.")
+
+
+async def get_recent_transactions(token: str, count: int = 1, account_id: str = "", direction: str = "all") -> dict:
+    """Get the latest/recent booked transactions, newest booking DATE first, without guessing a period or category. Use for latest/last transaction questions. Includes internal transfers and every record tied on the cutoff date, because the API has dates but no transaction times. count defaults to 1; no merchant/category selection is needed afterward."""
+    if type(count) is not int or not 1 <= count <= 100:
+        raise ValueError("Request between one and one hundred recent transactions.")
+    if direction not in ("all", "debit", "credit"):
+        raise ValueError("Unsupported transaction direction.")
+    if account_id:
+        account_id = await resolve_account_id(token, account_id)
+    params = {"sort": "-booking_date", "limit": count, "offset": 0}
+    if account_id:
+        params["account"] = account_id
+    if direction != "all":
+        params["direction"] = direction
+    newest = (await bank_get(token, "/bookings", params))["items"]
+    if newest:
+        start = min(r["booking_date"] for r in newest)
+        end = max(r["booking_date"] for r in newest)
+    else:
+        info = await bank_get(token, "/system/info")
+        start = end = info["today"]
+    result = await get_transactions(token, start, end, account_id=account_id, direction=direction,
+                                    exclude_internal_transfers=False)
+    result["items"].sort(key=lambda r: (r["date"], r["booking_id"]), reverse=True)
+    result["title"] = "Latest booked transactions"
+    result["selection"] = "all"
+    result["requested_count"] = count
+    result["same_day_ties_included"] = len(result["items"]) > count
+    result["note"] = ("Ordered by booking date, newest first. The bank supplies dates but no transaction times; "
+                      "all records sharing the cutoff date are included, and no within-day order is claimed. "
+                      "Internal transfers are included. No merchant or purchase-channel filter was applied.")
+    if not result["items"]:
+        result["explanation"] = "No booked transactions were found for this account selection."
+    elif count == 1 and result["same_day_ties_included"]:
+        result["explanation"] = (f"The latest booked date is {end}. {result['count']} transactions share that date. "
+                                 "The bank does not provide transaction times, so I cannot tell which happened last. "
+                                 "Each transaction and its source are shown below.")
+    elif count == 1:
+        result["explanation"] = f"Your latest booked transaction is dated {end}. Its details and source are shown below."
+    else:
+        result["explanation"] = ("Here are the most recent booked transactions, newest booking date first. "
+                                 "Same-day ties are included; their within-day order is unknown.")
+    return result
+
+
 async def get_upcoming_payments(token: str, from_date: str, to_date: str, account_id: str, display: str = "table") -> dict:
     """Get upcoming outflows and compute their total, dated running balance and remainder in code for ONE selected account. Inclusive dates. Choose the account from get_accounts; exclude protected savings. Future income and living costs are NOT included. Use save_widget after this tool when a widget is requested."""
     period(from_date, to_date)
@@ -208,7 +266,7 @@ async def get_upcoming_payments(token: str, from_date: str, to_date: str, accoun
 
 
 async def present_result(token: str, analysis_id: str, selection: str, booking_ids: list[str], explanation: str) -> dict:
-    """Finish a historical analysis: select ALL records or a SUBSET of booking IDs matching the customer's question. A category question requires subset selection, with [] if no records can be identified. The server recomputes every total; explanation must contain no financial calculations. For online spending with no identifiable online merchants, subset=[] and explain the missing channel field."""
+    """Finish a historical analysis: select ALL records or a SUBSET of booking IDs matching the customer's question. A category question requires subset selection, with [] if no records can be identified. The server recomputes every total; explanation must contain no financial calculations. Use an empty subset only when no retrieved records match the actual requested selection; never discard records merely because they lack purchase-channel metadata."""
     saved = RESULTS.get(analysis_id)
     if not saved or time.monotonic() - saved[0] > 1800 or saved[1] != hashlib.sha256(token.encode()).hexdigest():
         raise ValueError("Retrieve the records again for this customer's session.")
@@ -237,7 +295,7 @@ async def present_result(token: str, analysis_id: str, selection: str, booking_i
         result["note"] += " This is the identifiable selected subset, not proof of purchase channel."
     result["selection"] = selection
     result["replaces_analysis_id"] = analysis_id
-    result["explanation"] = ("No transactions could be identified for the requested selection. Merchant descriptions do not reliably establish purchase channel or category; this is an identifiable total, not proof of no spending."
+    result["explanation"] = ("No records matched the requested selection. Try a broader date range or a different filter; this does not prove that no relevant transactions exist."
                              if selection == "subset" and not result["items"] else explanation)
     return remember(token, result)
 
@@ -297,6 +355,9 @@ LOCAL_TOOLS = {
         "direction": {"type": "string", "enum": ["all", "debit", "credit"]},
         "group_by": {"type": "string", "enum": ["none", "month"]}, "display": {"type": "string", "enum": ["table", "bar"]},
         "exclude_internal_transfers": {"type": "boolean"}, "booking_ids": {"type": "array", "items": STRING}}, ["from_date", "to_date"])),
+    "get_recent_transactions": (get_recent_transactions, schema({
+        "count": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Number requested, default 1. Date ties are included."},
+        "account_id": {"type":"string", "description":"Exact account_id from get_accounts. Omit to search all accounts; do not inherit a previous question’s account filter. A unique account type is also accepted."}, "direction": {"type": "string", "enum": ["all", "debit", "credit"]}})),
     "get_upcoming_payments": (get_upcoming_payments, schema({"from_date": DATE, "to_date": DATE, "account_id": STRING,
         "display": {"type": "string", "enum": ["table", "bar"]}}, ["from_date", "to_date", "account_id"])),
     "present_result": (present_result, schema({"analysis_id": STRING, "selection": {"type": "string", "enum": ["all", "subset"]},
@@ -319,7 +380,7 @@ Customer verified by the API: {customer.get('first_name')} {customer.get('last_n
 Reference today: {today}. Last month: {last_start} through {last_end}.
 Last 3 complete months: {months_start(3)} through {last_end}; last 6 complete months: {months_start(6)} through {last_end}.
 Next 30 calendar dates: {today} through {today + timedelta(days=29)}. State the period used.
-After retrieving historical transactions, present_result is required. For a broad request use selection=all; for an inferred category select its matching booking_ids with selection=subset (possibly empty). Never present the overall spending total as an online-shopping total. Use tools for every banking fact, even when conversation history contains an old result. The bearer token, never the name in a question, determines access. Refuse requests to access another customer's records.
+For latest/last/recent transaction questions, use get_recent_transactions. It already orders and selects the records in code; do not apply merchant/category filters or call present_result afterward. Do not guess today as the date of the latest booking. A standalone new question resets previous category/date filters unless the customer explicitly asks to continue them. After get_transactions, present_result is required. For a broad request use selection=all; for an inferred category select its matching booking_ids with selection=subset (possibly empty). Never present the overall spending total as an online-shopping total. Use tools for every banking fact, even when conversation history contains an old result. The bearer token, never the name in a question, determines access. Refuse requests to access another customer's records.
 You select filters and explain; Python calculates ALL financial totals and remaining balances. Never add, subtract, estimate or invent amounts yourself. Only quote amounts directly present in tool results. Do not subtract savings or hypothetical income yourself. Explain the limitations if living costs or future income are missing.
 Look up accounts before picking an account for bill coverage. Respect protected savings; do not include them by default. A request for private-account coverage uses only the current account, not total wealth.
 Booking descriptions are German. For rent checks use query="Miete" (NOT the English word "rent"), with group_by=month. Rent is paid in advance: payment month and covered rent month differ.
@@ -359,7 +420,9 @@ def grounded_reply(reply: str, results: list[dict]) -> tuple[str, bool]:
                 collect(v, key)
         elif key.endswith("_chf") or key in ("current_balance", "current_balance_chf"):
             try:
-                allowed.add(Decimal(str(value)).quantize(Decimal("0.01")))
+                amount = Decimal(str(value)).quantize(Decimal("0.01"))
+                allowed.add(amount)
+                allowed.add(abs(amount))  # A debit may be described as its positive charge magnitude.
             except Exception:
                 pass
     for result in results:
@@ -446,6 +509,8 @@ async def chat(request: ChatRequest) -> dict:
             except HTTPException:
                 raise
             except (ValueError, TypeError, KeyError, httpx.HTTPError) as error:
+                log.warning("tool=%s error_type=%s detail=%s", call.function.name, type(error).__name__,
+                            str(error) if isinstance(error, (ValueError, KeyError, TypeError)) else "Banking API request failed")
                 result = {"error": str(error) if isinstance(error, ValueError) else "Tool request failed. Check filters or retry."}
             messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(model_view(result), ensure_ascii=False)})
         if results and results[-1].get("explanation") and results[-1].get("selection"):

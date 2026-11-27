@@ -34,6 +34,10 @@ No MCP changes or tools are required for these banking queries.
 ## Tools and outputs
 
 - `get_accounts`: account purposes and current balances; current-account total is computed in code.
+- `get_recent_transactions`: newest booked records without guessing a date window; includes
+  internal transfers and same-day ties because booking timestamps are unavailable. This simple
+  lookup uses a code-generated factual summary so the model cannot invent within-day ordering
+  or describe a same-day total as one transaction.
 - `get_transactions`: inclusive period, account, text/merchant query, direction, booking IDs,
   monthly grouping, table/bar display. Reads every API page before calculating Decimal totals.
   Own-account transfers and securities purchases are excluded by default. Gross expenses and
