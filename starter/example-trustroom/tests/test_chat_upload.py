@@ -137,7 +137,7 @@ def test_attachment_card_renders_status_sources_and_escapes_fields():
 const assert=require('node:assert/strict');
 class Element{constructor(tag){this.tag=tag;this.children=[];this.textContent=''}append(n){this.children.push(n)}}
 global.Node=Element;
-const chat=new Element('chat'),$=()=>chat;
+const chat=new Element('chat'),$=()=>chat,context={access_token:'owner',today:'2026-11-27'};
 function node(tag,text,parent){const n=new Element(tag);n.textContent=text??'';if(parent)parent.append(n);return n}
 const chf=n=>Number(n).toFixed(2);
 function table(p,headers,rows){for(const row of rows)for(const cell of row)node('td',String(cell),p)}

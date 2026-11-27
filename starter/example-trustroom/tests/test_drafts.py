@@ -44,6 +44,7 @@ def demo_choice(**overrides) -> drafts.InstalmentChoice:
 
 def demo_counselling_facts() -> drafts.CounsellingFacts:
     return drafts.CounsellingFacts(
+        balance_date=date(2026, 11, 27),
         period_end=date(2026, 12, 23),
         current_balance_chf=Decimal("3075.16"),
         upcoming_bills=[
@@ -270,7 +271,7 @@ def test_counselling_excludes_unticked_sections_and_lina_savings(monkeypatch):
 
     assert result["validated"] is True
     assert result["used_fallback"] is True
-    assert set(result["facts_used"]) == {"period_end", "current_balance_chf", "remaining_chf", "contacts"}
+    assert set(result["facts_used"]) == {"period_end", "balance_date", "current_balance_chf", "remaining_chf", "contacts"}
     for forbidden_str in ("2'950.20", "2950.20", "284.25", "650.00", "1'640.00", "1640.00", "Lina"):
         assert forbidden_str not in seen_payloads[0]
         assert forbidden_str not in result["body"]

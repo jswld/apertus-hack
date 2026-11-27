@@ -25,6 +25,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Header, Response
 import documents
 import forecast
+import drafts
 from fastapi.responses import FileResponse, StreamingResponse
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
@@ -59,6 +60,87 @@ class ChatRequest(BaseModel):
     document_analysis_id: str | None = Field(default=None, max_length=64)
     last_analysis_id: str | None = Field(default=None, max_length=64)
 
+
+
+class DraftRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    kind: Literal["instalment_request", "counselling_summary"]
+    analysis_id: str = Field(min_length=1, max_length=64)
+    context: dict
+    instalments: int = Field(default=3, ge=2, le=4, strict=True)
+    first_date: date | None = None
+    include: set[Literal["balance", "upcoming_bills", "remaining", "emergency_fund", "child_support"]] = Field(default_factory=set)
+    language: Literal["de", "fr", "en"] = "de"
+
+
+def owned_draft_source(reference: str, token: str, kind: str) -> dict:
+    saved = RESULTS.get(reference)
+    if (not saved or time.monotonic() - saved[0] > 1800
+            or saved[1] != hashlib.sha256(token.encode()).hexdigest() or saved[2].get("kind") != kind):
+        raise HTTPException(403, "This result is unavailable for your session. Please upload or ask again.")
+    return saved[2]
+
+
+@app.post("/api/drafts")
+async def create_draft(request: DraftRequest):
+    token = request.context.get("access_token", "")
+    customer = await bank_get(token, "/customer")
+    today = date.fromisoformat((await bank_get(token, "/system/info"))["today"])
+    try:
+        if request.kind == "instalment_request":
+            document = owned_draft_source(request.analysis_id, token, "document")
+            fields = document["fields"]
+            if (document["status"] not in ("matched", "new") or document.get("validation_errors")
+                    or fields.get("currency") != "CHF" or not all(fields.get(k) for k in ("creditor", "amount", "due_date"))):
+                raise ValueError("Review the bill's extracted fields and match before drafting.")
+            if not request.first_date or request.first_date < today:
+                raise ValueError("Choose a first instalment date on or after the banking date.")
+            bill = drafts.BillFacts(creditor=fields["creditor"], amount_chf=fields["amount"],
+                due_date=fields["due_date"], invoice_number=fields.get("invoice_number"),
+                iban=fields.get("iban"), payment_id=document.get("payment_id"))
+            choice = drafts.InstalmentChoice(instalments=request.instalments, first_date=request.first_date,
+                language=request.language, sender_name=" ".join(filter(None, (customer.get("first_name"), customer.get("last_name")))))
+            result = await drafts.draft_instalment_request(bill, choice)
+        else:
+            source = owned_draft_source(request.analysis_id, token, "upcoming")
+            if not request.include:
+                raise ValueError("Select at least one section for your summary.")
+            accounts = (await bank_get(token, "/accounts"))["items"]
+            account = next((a for a in accounts if a["account_id"] == source["account_id"]), None)
+            if not account or account["type"] != "current" or account["currency"] != "CHF":
+                raise ValueError("Prepare the summary from a CHF current-account bills result.")
+            if source["to_date"] < today.isoformat():
+                raise ValueError("Ask for an up-to-date bills result first.")
+            coverage = await get_upcoming_payments(token, today.isoformat(), source["to_date"], account["account_id"])
+            doc_path = source.get("document_context", {}).get("content_path", "")
+            if doc_path:
+                reference = doc_path.split("/")[-2]
+                coverage = apply_document_to_coverage(coverage, owned_document(reference, token))
+            emergency = None
+            if "emergency_fund" in request.include:
+                reserves = [a for a in accounts if a["type"] == "savings" and a["currency"] == "CHF"
+                    and re.search(r"notgroschen|emergency", normalised_words(a.get("name", "") + " " + a.get("purpose", "")))
+                    and not re.search(r"lina|jugend|child|kind", normalised_words(a.get("name", "") + " " + a.get("purpose", "")))]
+                if len(reserves) != 1:
+                    raise ValueError("No unambiguous emergency fund was identified. Untick that section.")
+                emergency = reserves[0]["current_balance_chf"]
+            support = None
+            if "child_support" in request.include:
+                serial = today.year * 12 + today.month - 1 - 3
+                start = date(serial // 12, serial % 12 + 1, 1).isoformat()
+                bookings = await get_transactions(token, start, today.isoformat(), account["account_id"], direction="credit")
+                support = [{"date": b["date"], "amount_chf": b["amount_chf"]} for b in bookings["items"]
+                    if re.search(r"\b(?:unterhalt|alimente\w*|child support)\b", normalised_words(b["description"]))]
+            facts = drafts.CounsellingFacts(balance_date=today, period_end=source["to_date"],
+                current_balance_chf=coverage["current_balance_chf"], upcoming_bills=coverage["items"],
+                upcoming_total_chf=coverage["total_chf"], remaining_chf=coverage["remaining_chf"],
+                emergency_fund_chf=emergency, child_support_history=support)
+            result = await drafts.draft_counselling_summary(facts, request.include, request.language)
+        if not result.get("validated"):
+            raise HTTPException(502, "The draft could not be validated. Please retry.")
+        return result
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 class TimeframePlan(BaseModel):

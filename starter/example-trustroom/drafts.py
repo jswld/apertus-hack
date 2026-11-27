@@ -31,6 +31,21 @@ COUNSELLING_SECTIONS = {
     "emergency_fund",
     "child_support",
 }
+SECTION_TERMS = {
+    "balance": r"\b(?:aktueller kontostand|current (?:private account )?balance|solde actuel)\b",
+    "upcoming_bills": r"\b(?:anstehende (?:zahlungen|rechnungen)|upcoming bills|factures a venir)\b",
+    "remaining": r"\b(?:verbleibend\w*|restbetrag|remaining|remainder|solde (?:disponible|restant))\b",
+    "emergency_fund": r"\b(?:notgroschen|emergency fund|reserve d'urgence)\b",
+    "child_support": r"\b(?:alimente\w*|unterhalt\w*|child support|pensions? alimentaires?)\b",
+}
+SECTION_LABELS = {
+    "de": {"balance": "Aktueller Kontostand", "upcoming_bills": "Anstehende Zahlungen",
+           "remaining": "Verbleibender Betrag", "emergency_fund": "Notgroschen", "child_support": "Bisherige Alimente-Eingänge"},
+    "fr": {"balance": "Solde actuel", "upcoming_bills": "Factures à venir",
+           "remaining": "Solde disponible restant", "emergency_fund": "Réserve d'urgence", "child_support": "Historique des pensions alimentaires"},
+    "en": {"balance": "Current private account balance", "upcoming_bills": "Upcoming bills",
+           "remaining": "Remaining balance", "emergency_fund": "Emergency fund", "child_support": "Child support history"},
+}
 MAX_BODY_CHARS = 1800
 MAX_REASON_CHARS = 300
 MAX_LAST_DATE_DAYS_AFTER_DUE = 120
@@ -138,6 +153,7 @@ class InstalmentChoice(BaseModel):
 
 
 class CounsellingFacts(BaseModel):
+    balance_date: date
     period_end: date
     current_balance_chf: Decimal
     upcoming_bills: list[dict[str, Any]]
@@ -376,6 +392,31 @@ def validate_draft(text: str, allowed: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     if not isinstance(text, str) or not text.strip():
         return ["Draft text must be non-empty"]
+    if allowed.get("proposal_only") and re.search(r"vereinbart|abgemacht|agreed|convenu", text, re.I):
+        errors.append("The instalment plan is proposed, not agreed")
+    if "ß" in text and allowed.get("swiss_german"):
+        errors.append("Use Swiss German spelling: ss instead of ß")
+    for section in allowed.get("excluded_sections", ()):
+        if re.search(SECTION_TERMS[section], _normalise_words(text), re.I):
+            errors.append(f"Unticked section must not appear: {section}")
+    # A correct number with the wrong label is still an incorrect financial claim.
+    for label, value, day in allowed.get("labelled_facts", ()):
+        lines = [line for line in text.splitlines() if _normalise_words(label) in _normalise_words(line)]
+        variants = (_money_str(value), _money_ch(value), _money_str(value).replace(".", ","))
+        if not any(any(amount in line.replace("’", "'") for amount in variants)
+                   and (not day or any(d in line for d in (day, _format_date_ch(date.fromisoformat(day))))) for line in lines):
+            errors.append(f"Use the supplied label {label!r} with its exact amount and date on the same line")
+    for label in allowed.get("required_labels", ()):
+        if _normalise_words(label) not in _normalise_words(text):
+            errors.append(f"Include the selected section labelled {label!r}")
+    if allowed.get("counselling") and re.search(r"abrechnungsperiode|statement period|periode de facturation", _normalise_words(text), re.I):
+        errors.append("period_end is the requested bills horizon, not a bank statement period")
+    if allowed.get("balance_date"):
+        balance_day = date.fromisoformat(allowed["balance_date"])
+        if re.search(r"Kontoabschluss|closing balance", text, re.I):
+            errors.append("Label the balance as current on balance_date, not a future closing balance")
+        if not any(v in text for v in (balance_day.isoformat(), _format_date_ch(balance_day))):
+            errors.append("Include the actual balance date in ISO or DD.MM.YYYY format")
     if len(text) > MAX_BODY_CHARS:
         errors.append(f"Draft exceeds maximum length of {MAX_BODY_CHARS} characters")
 
@@ -671,7 +712,7 @@ def _instalment_fallback(
             + f"{patient_line} über CHF {_money_ch(bill.amount_chf)} "
             f"mit Fälligkeit am {_format_date_ch(bill.due_date)}.\n"
             f"{reason_para}\n"
-            f"Ich möchte Sie höflich fragen, ob ich diesen Betrag in {choice.instalments} Raten begleichen darf:\n"
+            f"Ich möchte Sie höflich um den folgenden vorgeschlagenen Zahlungsplan in {choice.instalments} Raten bitten:\n"
             f"{plan_lines}{iban_line}\n\n"
             f"Vielen Dank für Ihr Verständnis und eine kurze Rückmeldung.\n\n"
             f"Freundliche Grüsse\n{choice.sender_name}"
@@ -709,21 +750,21 @@ def _instalment_fallback(
 def _contacts_block(language: str) -> str:
     if language == "de":
         return (
-            "Kostenlose und vertrauliche Beratungsstellen:\n"
-            "- Schuldenberatung Schweiz: https://schulden.ch (Tel. 0800 708 708)\n"
+            "Beratungsstellen:\n"
+            "- Schuldenberatung Schweiz: https://schulden.ch (kostenlose Hotline 0800 708 708)\n"
             "- Budgetberatung Schweiz: https://budgetberatung.ch\n"
             "- Caritas Schweiz (Schuldenberatung): https://www.caritas.ch"
         )
     if language == "fr":
         return (
-            "Services de conseil gratuits et confidentiels :\n"
-            "- Schuldenberatung Schweiz : https://schulden.ch (tél. 0800 708 708)\n"
+            "Services de conseil :\n"
+            "- Schuldenberatung Schweiz : https://schulden.ch (hotline gratuite 0800 708 708)\n"
             "- Budgetberatung Schweiz : https://budgetberatung.ch\n"
             "- Caritas Suisse (conseil en matière de dettes) : https://www.caritas.ch"
         )
     return (
-        "Free and confidential counselling services:\n"
-        "- Schuldenberatung Schweiz: https://schulden.ch (tel. 0800 708 708)\n"
+        "Counselling services:\n"
+        "- Schuldenberatung Schweiz: https://schulden.ch (free hotline 0800 708 708)\n"
         "- Budgetberatung Schweiz: https://budgetberatung.ch\n"
         "- Caritas Switzerland (debt counselling): https://www.caritas.ch"
     )
@@ -739,13 +780,13 @@ def _counselling_fallback(
         subject = f"Budget-Übersicht bis {end_str}"
         lines.append(f"Sachliche Zusammenfassung für die Budgetberatung (Zeitraum bis {end_str}):")
         if "balance" in include:
-            lines.append(f"- Aktueller Kontostand (Privatkonto): CHF {_money_ch(facts_used['current_balance_chf'])}")
+            lines.append(f"- Aktueller Kontostand (Privatkonto), Stand {_format_date_ch(date.fromisoformat(facts_used['balance_date']))}: CHF {_money_ch(facts_used['current_balance_chf'])}")
         if "upcoming_bills" in include:
             lines.append(f"- Anstehende Zahlungen ({len(facts_used['upcoming_bills'])}): CHF {_money_ch(facts_used['upcoming_total_chf'])}")
             for b in facts_used["upcoming_bills"]:
                 lines.append(f"  * {_format_date_ch(date.fromisoformat(b['date']))}: {b['payee']} – CHF {_money_ch(b['amount_chf'])}")
         if "remaining" in include:
-            lines.append(f"- Verbleibender Betrag bis {end_str}: CHF {_money_ch(facts_used['remaining_chf'])}")
+            lines.append(f"- Verbleibender Betrag bis {end_str} nach aufgeführten Rechnungen, ohne Alltagsausgaben: CHF {_money_ch(facts_used['remaining_chf'])}")
         if "emergency_fund" in include and "emergency_fund_chf" in facts_used:
             lines.append(f"- Notgroschen (separates Konto): CHF {_money_ch(facts_used['emergency_fund_chf'])}")
         if "child_support" in include and "child_support_history" in facts_used:
@@ -756,13 +797,13 @@ def _counselling_fallback(
         subject = f"Résumé budgétaire jusqu'au {end_str}"
         lines.append(f"Synthèse factuelle pour un conseil budgétaire (période jusqu'au {end_str}) :")
         if "balance" in include:
-            lines.append(f"- Solde actuel (compte privé) : CHF {_money_ch(facts_used['current_balance_chf'])}")
+            lines.append(f"- Solde actuel (compte privé), au {_format_date_ch(date.fromisoformat(facts_used['balance_date']))} : CHF {_money_ch(facts_used['current_balance_chf'])}")
         if "upcoming_bills" in include:
             lines.append(f"- Factures à venir ({len(facts_used['upcoming_bills'])}) : CHF {_money_ch(facts_used['upcoming_total_chf'])}")
             for b in facts_used["upcoming_bills"]:
                 lines.append(f"  * {_format_date_ch(date.fromisoformat(b['date']))} : {b['payee']} – CHF {_money_ch(b['amount_chf'])}")
         if "remaining" in include:
-            lines.append(f"- Solde disponible restant jusqu'au {end_str} : CHF {_money_ch(facts_used['remaining_chf'])}")
+            lines.append(f"- Solde disponible restant jusqu'au {end_str}, après les factures listées, hors dépenses quotidiennes : CHF {_money_ch(facts_used['remaining_chf'])}")
         if "emergency_fund" in include and "emergency_fund_chf" in facts_used:
             lines.append(f"- Réserve d'urgence (compte séparé) : CHF {_money_ch(facts_used['emergency_fund_chf'])}")
         if "child_support" in include and "child_support_history" in facts_used:
@@ -773,13 +814,13 @@ def _counselling_fallback(
         subject = f"Budget summary until {end_str}"
         lines.append(f"Factual overview for budget counselling (period until {end_str}):")
         if "balance" in include:
-            lines.append(f"- Current private account balance: CHF {_money_ch(facts_used['current_balance_chf'])}")
+            lines.append(f"- Current private account balance as of {_format_date_ch(date.fromisoformat(facts_used['balance_date']))}: CHF {_money_ch(facts_used['current_balance_chf'])}")
         if "upcoming_bills" in include:
             lines.append(f"- Upcoming bills ({len(facts_used['upcoming_bills'])}): CHF {_money_ch(facts_used['upcoming_total_chf'])}")
             for b in facts_used["upcoming_bills"]:
                 lines.append(f"  * {_format_date_ch(date.fromisoformat(b['date']))}: {b['payee']} – CHF {_money_ch(b['amount_chf'])}")
         if "remaining" in include:
-            lines.append(f"- Remaining balance until {end_str}: CHF {_money_ch(facts_used['remaining_chf'])}")
+            lines.append(f"- Remaining balance until {end_str} after listed bills, before everyday spending: CHF {_money_ch(facts_used['remaining_chf'])}")
         if "emergency_fund" in include and "emergency_fund_chf" in facts_used:
             lines.append(f"- Emergency fund (separate account): CHF {_money_ch(facts_used['emergency_fund_chf'])}")
         if "child_support" in include and "child_support_history" in facts_used:
@@ -841,6 +882,8 @@ async def draft_instalment_request(bill: BillFacts, choice: InstalmentChoice) ->
         allowed_integers.add(bill.reminder_level)
 
     allowed: dict[str, Any] = {
+        "proposal_only": True,
+        "swiss_german": choice.language == "de",
         "amounts": allowed_amounts,
         "dates": allowed_dates,
         "integers": allowed_integers,
@@ -856,6 +899,7 @@ async def draft_instalment_request(bill: BillFacts, choice: InstalmentChoice) ->
         f"You write a polite, brief first-person instalment request letter in {lang_label} "
         f"from {facts_used['sender_name']} to {facts_used['creditor']}.\n"
         "Strict rules:\n"
+        "- This is a PROPOSED plan awaiting the creditor's acceptance, never an agreed plan. In German use vorgeschlagen, never vereinbart, and Swiss spelling (Grüssen, not Grüßen). Include every supplied plan date and amount.\n"
         "- Use ONLY the JSON facts and instalment plan provided. Never invent or recalculate any amount, date, IBAN, or invoice number.\n"
         "- Never include internal IDs (e.g. PAY-..., ACC-...), balances, or other accounts.\n"
         "- Never give financial advice, never mention loans, credit, Kredit, Darlehen, Leasing, prêt, or crédit, and make no promises beyond the listed plan.\n"
@@ -924,6 +968,8 @@ async def draft_counselling_summary(
 
     if "balance" in include_set:
         facts_used["current_balance_chf"] = _money_str(facts.current_balance_chf)
+        facts_used["balance_date"] = facts.balance_date.isoformat()
+        allowed_dates.add(facts.balance_date)
         allowed_amounts.add(_money_decimal(facts.current_balance_chf))
     else:
         forbidden_amounts.add(_money_decimal(facts.current_balance_chf))
@@ -981,8 +1027,19 @@ async def draft_counselling_summary(
 
     contacts_footer = _contacts_block(language)
     max_model_body = MAX_BODY_CHARS - len(contacts_footer) - 2
+    labels = SECTION_LABELS[language]
+    amount_keys = {"balance": "current_balance_chf", "upcoming_bills": "upcoming_total_chf",
+                   "remaining": "remaining_chf", "emergency_fund": "emergency_fund_chf"}
+    labelled_facts = [(labels[section], facts_used[key], facts_used.get("balance_date") if section == "balance" else None)
+                      for section, key in amount_keys.items() if section in include_set and key in facts_used]
 
     allowed: dict[str, Any] = {
+        "counselling": True,
+        "labelled_facts": labelled_facts,
+        "required_labels": [labels[s] for s in include_set],
+        "balance_date": facts.balance_date.isoformat() if "balance" in include_set else None,
+        "swiss_german": language == "de",
+        "excluded_sections": COUNSELLING_SECTIONS - include_set,
         "amounts": allowed_amounts,
         "forbidden_amounts": forbidden_amounts - allowed_amounts,
         "dates": allowed_dates,
@@ -994,9 +1051,12 @@ async def draft_counselling_summary(
 
     lang_label = {"de": "German", "fr": "French", "en": "English"}[language]
     system_prompt = (
-        f"You write a brief, factual one-page budget overview in {lang_label} for a customer to bring to free budget counselling.\n"
+        f"You write a brief, factual one-page budget overview in {lang_label} for budget counselling.\n"
         "Strict rules:\n"
         "- Include ONLY the sections present in the JSON facts. Do not mention missing sections or other accounts.\n"
+        f"- Use these exact section labels: {json.dumps({s: labels[s] for s in sorted(include_set)}, ensure_ascii=False)}. Put each section's amount on the same line as its label, and balance_date on the balance line. Never call remaining_chf an outstanding debt.\n"
+        "- period_end is only the customer's requested bills horizon, not a statement or billing period. Remaining is after listed bills, before everyday spending; no future income is counted.\n"
+        "- If balance is included, label it as current on balance_date (DD.MM.YYYY), never as Kontoabschluss or as the period_end balance. Use Swiss German spelling (Grüssen).\n"
         "- Use ONLY the exact amounts and dates in the JSON. Never invent or recalculate figures.\n"
         "- Never include internal IDs (PAY-..., ACC-..., SO-...), never mention Lina's savings, never give financial advice, and never mention loans, credit, Kredit, Darlehen, Leasing, prêt, or crédit.\n"
         "- Do NOT generate any counselling organisation names, phone numbers, or URLs; code appends verified contacts automatically.\n"
