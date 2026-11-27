@@ -385,3 +385,24 @@ def test_api_bank_failure_is_a_readable_502(bank, monkeypatch):
     monkeypatch.setattr(forecast, "bank_get", broken)
     response = bank.post()
     assert response.status_code == 502 and "Banking data is unavailable" in response.json()["detail"]
+
+
+# --- Phase 3: static files served by the router --------------------------------------------
+
+def test_router_serves_component_and_demo_page(bank):
+    js = bank.client.get("/forecast.js")
+    assert js.status_code == 200 and "javascript" in js.headers["content-type"]
+    assert "window.renderForecast" in js.text
+    import re
+    assert not re.search(r"\.(innerHTML|outerHTML)\b|insertAdjacentHTML", js.text)  # data only through textContent
+    page = bank.client.get("/forecast-demo")
+    assert page.status_code == 200 and '<script src="/forecast.js">' in page.text
+
+
+def test_demo_fixture_is_valid_forecast_json():
+    import json
+    import re
+    html = (Path(__file__).parents[1] / "forecast_demo.html").read_text(encoding="utf-8")
+    fixture = json.loads(re.search(r'<script id="fixture" type="application/json">(.*?)</script>', html, re.S).group(1))
+    assert fixture["summary"]["known_end_chf"] == "-1619.24" and fixture["summary"]["scenario_end_chf"] == "-569.24"
+    assert len(fixture["changes"]) == 2 and "access_token" not in json.dumps(fixture)
