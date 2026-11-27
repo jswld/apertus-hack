@@ -244,3 +244,144 @@ def test_rounding_helper():
     assert forecast.round_to_5_rappen(Decimal("64.6078")) == Decimal("64.60")
     assert forecast.round_to_5_rappen(Decimal("1.875")) == Decimal("1.90")
     assert forecast.round_to_5_rappen(Decimal("1.8249")) == Decimal("1.80")
+
+
+# --- Phase 2: API router with a fake bank (no network) -------------------------------------
+
+from fastapi import FastAPI, HTTPException  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+TOKEN = "daniela-test-token-7f3a"
+ACCOUNTS = [
+    {"account_id": "ACC-PRIV", "name": "Privatkonto", "type": "current", "current_balance": 3075.16, "current_balance_chf": 3075.16},
+    {"account_id": "ACC-SAV", "name": "Sparkonto Notgroschen", "type": "savings", "current_balance": 284.25, "current_balance_chf": 284.25},
+    {"account_id": "ACC-KID", "name": "Jugendsparkonto Lina", "type": "savings", "current_balance": 3470.5, "current_balance_chf": 3470.5},
+]
+UPCOMING = [{"due_date": d, "debit_account_id": "ACC-PRIV", "type": t, "payee_name": p, "amount": float(a),
+             "amount_chf": float(a), "currency": "CHF", "description": "", "source_id": s, "provisional": False}
+            for s, p, d, a, t in DEMO_BILLS] + [
+    {"due_date": "2026-12-28", "debit_account_id": "ACC-PRIV", "type": "standing_order", "payee_name": "Wohnbaugenossenschaft Talgut",
+     "amount": 1640.0, "amount_chf": 1640.0, "currency": "CHF", "description": "Miete Januar 2027", "source_id": "SO-RENT", "provisional": False}]
+BOOKINGS = [booking("B1", "-100.00", day="2026-08-03"), booking("B2", "-50.00", "atm", "2026-09-15"),
+            booking("B3", "-20.35", "twint_p2p", "2026-10-31"), booking("X1", "-1640.00", "standing_order", "2026-10-28")]
+
+
+@pytest.fixture
+def bank(monkeypatch):
+    calls = []
+
+    async def fake_bank_get(token, path, params=None):
+        calls.append((path, dict(params or {})))
+        if token != TOKEN:
+            raise HTTPException(401, "Banking session expired. Log in again.")
+        if path == "/system/info":
+            return {"today": "2026-11-27"}
+        if path == "/accounts":
+            return {"items": ACCOUNTS}
+        if path == "/upcoming-payments":
+            return {"items": [u for u in UPCOMING if params["from"] <= u["due_date"] <= params["to"]
+                              and u["debit_account_id"] == params["account"]]}
+        if path == "/bookings":
+            rows = [b for b in BOOKINGS if b["account_id"] == params["account"] and params["from"] <= b["booking_date"] <= params["to"]
+                    and float(b["amount"]) < 0]
+            return {"items": rows[params["offset"]:params["offset"] + params["limit"]], "total": len(rows)}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(forecast, "bank_get", fake_bank_get)
+    monkeypatch.setattr(forecast, "PAGE_SIZE", 2)
+    app = FastAPI()
+    app.include_router(forecast.router)
+    return SimpleClient(TestClient(app), calls)
+
+
+class SimpleClient:
+    def __init__(self, client, calls):
+        self.client, self.calls = client, calls
+
+    def post(self, token=TOKEN, **body):
+        body.setdefault("account_id", "ACC-PRIV")
+        body.setdefault("end_date", "2026-12-23")
+        return self.client.post("/api/forecast", json={"context": {"access_token": token}, **body})
+
+
+def test_api_demo_forecast_reads_every_booking_page(bank):
+    response = bank.post(allowance_enabled=False)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["model"] is None and data["account_name"] == "Privatkonto"
+    assert data["summary"]["known_end_chf"] == "124.96"
+    assert [b["source_id"] for b in data["bills"]][:2] == ["SO-RENT", "PAY-0244"]
+    assert data["allowance"]["estimate_chf_per_day"] == "1.85"  # 170.35 / 92 days, standing order excluded
+    assert data["allowance"]["basis"]["booking_count"] == 3
+    offsets = [p["offset"] for path, p in bank.calls if path == "/bookings"]
+    assert offsets == [0, 2]  # page size 2, three bookings
+    assert TOKEN not in response.text
+
+
+def test_api_uses_estimate_when_no_allowance_given(bank):
+    data = bank.post(allowance_enabled=True, allowance_chf_per_day=None).json()
+    assert data["allowance"]["used_chf_per_day"] == "1.85"
+    assert data["summary"]["known_end_chf"] == "75.01"  # 124.96 - 27 * 1.85
+
+
+def test_api_custom_allowance_threshold_and_change(bank):
+    data = bank.post(allowance_enabled=True, allowance_chf_per_day="64.60", threshold_chf="500",
+                     changes=[{"kind": "add_flow", "date": "2026-12-05", "amount_chf": "1050", "direction": "in"}]).json()
+    assert data["summary"]["first_tight_day_known"] == "2026-12-04"
+    assert data["summary"]["scenario_end_chf"] == "-569.24"  # -1619.24 + 1050
+
+
+@pytest.mark.parametrize("body, status, message", [
+    ({"account_id": "ACC-KID"}, 400, "Lina"),
+    ({"account_id": "ACC-SAV"}, 400, "Savings"),
+    ({"account_id": "ACC-OTHER"}, 400, "not one of your accounts"),
+    ({"account_id": ""}, 400, "Choose an account"),
+    ({"end_date": ""}, 400, "end date"),
+    ({"end_date": "2027-02-28"}, 400, "92 days"),
+    ({"end_date": "2026-11-26"}, 400, "today or later"),
+    ({"end_date": "23.12.2026"}, 400, "YYYY-MM-DD"),
+    ({"changes": [{"kind": "move_bill", "source_id": "PAY-0244", "new_date": "2026-11-01"}]}, 400, "between"),
+])
+def test_api_rejects_with_readable_detail(bank, body, status, message):
+    response = bank.post(**body)
+    assert response.status_code == status
+    assert message in response.json()["detail"]
+    assert TOKEN not in response.text
+
+
+def test_api_savings_only_when_explicitly_requested(bank):
+    response = bank.post(account_id="ACC-SAV", allow_savings=True, allowance_enabled=False)
+    assert response.status_code == 200 and response.json()["opening_balance_chf"] == "284.25"
+
+
+def test_api_end_date_92_days_ahead_is_allowed(bank):
+    assert bank.post(end_date="2027-02-27", allowance_enabled=False).status_code == 200
+
+
+def test_api_without_token_is_unauthorised(bank):
+    response = bank.post(token="")
+    assert response.status_code == 401
+
+
+def test_api_rejects_unknown_top_level_fields(bank):
+    assert bank.post(pay_now=True).status_code == 422
+
+
+def test_api_repeated_standing_order_gets_dated_ids_and_can_be_moved(bank):
+    data = bank.post(end_date="2026-12-31", allowance_enabled=False,
+                     changes=[{"kind": "move_bill", "source_id": "SO-RENT@2026-12-28", "new_date": "2027-01-05"}]).json()
+    ids = [b["source_id"] for b in data["bills"]]
+    assert "SO-RENT@2026-11-27" in ids and "SO-RENT@2026-12-28" in ids
+    assert data["summary"]["known_end_chf"] == "-1515.04"  # 124.96 - 1640 (rent for January on 28.12)
+    assert data["summary"]["scenario_end_chf"] == "124.96"
+
+
+def test_api_bank_failure_is_a_readable_502(bank, monkeypatch):
+    import httpx
+
+    async def broken(token, path, params=None):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(forecast, "bank_get", broken)
+    response = bank.post()
+    assert response.status_code == 502 and "Banking data is unavailable" in response.json()["detail"]

@@ -15,11 +15,25 @@ Rules (each one has a test in tests/test_forecast.py):
 """
 
 import datetime as dt
+import logging
+import os
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from pydantic import BaseModel
+import httpx
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+BANKING_API_URL = os.getenv("BANKING_API_URL", "http://localhost:8000/api").rstrip("/")
+HERE = Path(__file__).resolve().parent
+PAGE_SIZE = 1000
+MAX_RECORDS = 20000
+MAX_DAYS_AHEAD = 92
+log = logging.getLogger("uvicorn.error")
+router = APIRouter()
 
 MAX_CHANGES = 20
 MAX_FLOW_CHF = Decimal("100000")
@@ -253,6 +267,8 @@ def compute_forecast(account_id: str, today: dt.date, end: dt.date, opening_bala
     if not Decimal(0) <= used <= MAX_ALLOWANCE_CHF:
         raise ValueError("Set a daily allowance between CHF 0 and CHF 500.")
     in_window = [b for b in bills if today <= b.due_date <= end]
+    if len({b.source_id for b in in_window}) != len(in_window):
+        raise ValueError("Two bills share the same reference. Please retry.")
     validated = validate_changes(changes, in_window, today, end)
 
     known_allowance = used if allowance_enabled else Decimal(0)
@@ -338,3 +354,151 @@ def compute_forecast(account_id: str, today: dt.date, end: dt.date, opening_bala
         "changes": [{**c.public(), **({"hypothetical": True} if c.kind == "add_flow" else {})} for c in validated],
         "notes": notes,
     }
+
+
+# --- Bank data (only through the banking API, with the customer's token) --------------------
+
+async def bank_get(token: str, path: str, params: dict | None = None) -> dict:
+    """GET from the banking API as the logged-in customer (same behaviour as app.py)."""
+    if not token:
+        raise HTTPException(401, "Log in to the banking interface first.")
+    async with httpx.AsyncClient(timeout=20) as http:
+        r = await http.get(BANKING_API_URL + path, params=params, headers={"Authorization": f"Bearer {token}"})
+    if r.status_code in (401, 403):
+        raise HTTPException(401, "Banking session expired. Log in again.")
+    r.raise_for_status()
+    return r.json()
+
+
+def is_youth_account(account: dict) -> bool:
+    """Lina's youth savings account is never available money."""
+    return account["account_id"] == "ACC-KID" or "jugend" in (account.get("name") or "").casefold()
+
+
+def select_account(accounts: list[dict], account_id: str, allow_savings: bool) -> dict:
+    """The account must belong to the logged-in customer; youth savings always and other savings
+    unless explicitly requested are rejected."""
+    account = next((a for a in accounts if a["account_id"] == account_id), None)
+    if account is None:
+        raise ValueError("That account is not one of your accounts.")
+    if is_youth_account(account):
+        raise ValueError("Lina's savings account is never used as available money.")
+    if account.get("type") == "savings" and not allow_savings:
+        raise ValueError("Savings accounts are not included in the calendar. Choose your private account.")
+    return account
+
+
+def bill_from_upcoming(row: dict) -> Bill:
+    amount = row.get("amount_chf")
+    if amount is None:
+        if row.get("currency") != "CHF":
+            raise ValueError("An upcoming payment is missing its CHF amount.")
+        amount = row["amount"]
+    source_path = "/standing-orders" if row["type"] in ("standing_order", "account_transfer") else "/payments?tab=pending"
+    if row["type"] in ("loan_interest", "loan_amortisation"):
+        source_path = "/loans"
+    elif row["type"] == "card_statement":
+        source_path = "/cards"
+    return Bill(source_id=row["source_id"], payee=row.get("payee_name") or "", description=row.get("description") or "",
+                due_date=dt.date.fromisoformat(row["due_date"]), amount_chf=Decimal(str(amount)), type=row["type"],
+                provisional=bool(row.get("provisional")), source_path=source_path)
+
+
+async def debit_bookings(token: str, account_id: str, start: dt.date, end: dt.date) -> list[dict]:
+    """All debit bookings of one account in a period, reading every page (like get_transactions in app.py)."""
+    params = {"from": start.isoformat(), "to": end.isoformat(), "account": account_id, "direction": "debit",
+              "limit": PAGE_SIZE, "sort": "booking_date"}
+    rows, offset = [], 0
+    while True:
+        page = await bank_get(token, "/bookings", {**params, "offset": offset})
+        batch = page["items"]
+        rows.extend(batch)
+        offset += len(batch)
+        if offset >= page["total"]:
+            break
+        if not batch or offset >= MAX_RECORDS:
+            raise ValueError("Too many bookings to estimate everyday spending. No estimate was calculated.")
+    if len({r["booking_id"] for r in rows}) != len(rows):
+        raise ValueError("Repeated bookings while paging. Please retry.")
+    return rows
+
+
+class ForecastRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    context: dict
+    account_id: str = Field(default="", max_length=40)
+    end_date: str = Field(default="", max_length=10)
+    allowance_enabled: bool = True
+    allowance_chf_per_day: str | float | int | None = None
+    threshold_chf: str | float | int | None = "0"
+    allow_savings: bool = False
+    changes: list = Field(default_factory=list, max_length=100)  # the readable limit of 20 is checked in code
+
+
+async def build_forecast(request: ForecastRequest) -> dict:
+    """Load the customer's data with their token and compute the calendar."""
+    token = request.context.get("access_token", "")
+    today = dt.date.fromisoformat((await bank_get(token, "/system/info"))["today"])
+    if not request.end_date:
+        raise ValueError("Pick an end date for the calendar, for example your next payday.")
+    end = parse_date(request.end_date, "end date")
+    if end < today:
+        raise ValueError("The end date must be today or later.")
+    if (end - today).days > MAX_DAYS_AHEAD:
+        raise ValueError(f"The calendar can look at most {MAX_DAYS_AHEAD} days ahead.")
+    if not request.account_id:
+        raise ValueError("Choose an account, for example your private account.")
+    account = select_account((await bank_get(token, "/accounts"))["items"], request.account_id, request.allow_savings)
+    account_id = account["account_id"]
+    upcoming = await bank_get(token, "/upcoming-payments", {"from": today.isoformat(), "to": end.isoformat(), "account": account_id})
+    bills = [bill_from_upcoming(r) for r in upcoming["items"] if r.get("debit_account_id", account_id) == account_id]
+    # A standing order repeats under the same source_id (rent every month): give repeats a dated id
+    # so a what-if move always names exactly one payment.
+    repeated = {b.source_id for b in bills if sum(o.source_id == b.source_id for o in bills) > 1}
+    for bill in bills:
+        if bill.source_id in repeated:
+            bill.source_id = f"{bill.source_id}@{bill.due_date.isoformat()}"
+    start, last = last_complete_months(today)
+    allowance = estimate_allowance(await debit_bookings(token, account_id, start, last), today, account_id)
+    result = compute_forecast(account_id=account_id, today=today, end=end,
+                              opening_balance=account.get("current_balance_chf", account.get("current_balance")),
+                              bills=bills, allowance=allowance, allowance_enabled=request.allowance_enabled,
+                              allowance_chf_per_day=request.allowance_chf_per_day, threshold_chf=request.threshold_chf,
+                              changes=request.changes)
+    result["account_name"] = account.get("name") or account_id
+    return result
+
+
+def customer_error(error: Exception) -> HTTPException:
+    """Readable 4xx/5xx errors that never echo the token or the request."""
+    if isinstance(error, HTTPException):
+        return error
+    if isinstance(error, ValueError):
+        return HTTPException(400, str(error))
+    log.warning("forecast banking error: %s", type(error).__name__)
+    return HTTPException(502, "Banking data is unavailable right now. Please retry.")
+
+
+@router.post("/api/forecast")
+async def forecast_endpoint(request: ForecastRequest) -> dict:
+    try:
+        return {**await build_forecast(request), "model": None}
+    except (HTTPException, ValueError, httpx.HTTPError, KeyError) as error:
+        raise customer_error(error) from error
+
+
+@router.get("/forecast.js")
+def forecast_js() -> FileResponse:
+    return static_file("forecast.js", "text/javascript")
+
+
+@router.get("/forecast-demo")
+def forecast_demo() -> FileResponse:
+    return static_file("forecast_demo.html", "text/html")
+
+
+def static_file(name: str, media_type: str) -> FileResponse:
+    path = HERE / name
+    if not path.is_file():
+        raise HTTPException(404, "Not available yet.")
+    return FileResponse(path, media_type=media_type)
