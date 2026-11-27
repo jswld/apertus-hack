@@ -161,7 +161,8 @@ def test_grounding_rejects_an_average_absent_from_code_results():
 
 def test_widget_creation_requires_positive_customer_request():
     assert banking.widget_requested('Create a widget listing my payments.')
-    assert banking.widget_requested('Save this to my dashboard.')
+    assert not banking.widget_requested('Save this to my dashboard.')
+    assert banking.widget_requested('Save this as a widget on my dashboard.')
     assert not banking.widget_requested("Don't save a widget.")
     assert not banking.widget_requested('Explain what a widget is.')
 
@@ -276,3 +277,88 @@ def test_account_type_resolution_is_token_scoped_and_ambiguous_savings_refused(m
 def test_grounding_accepts_a_debits_charge_magnitude():
     reply, grounded=banking.grounded_reply('Your Lidl debit was CHF 48.51.', [{'items':[{'amount_chf':'-48.51'}]}])
     assert grounded and '48.51' in reply
+
+
+@pytest.mark.parametrize('reply', [
+    'Due 30.11 (dentist)',
+    'Fällig am 30.11.2026 (Zahnarzt).',
+    'Zahlbar bis 01.12, dann am 15.12.',
+    'Vom 27.11.2026 bis 26.12.2026.',
+    'Die Rechnung ist am 30.11. fällig: CHF 440.00.',
+    'Due 29.02.2028.',
+])
+def test_swiss_dates_are_not_financial_amounts(reply):
+    actual, grounded = banking.grounded_reply(reply, [{'total_chf':'440.00'}])
+    assert grounded and actual == reply
+
+
+@pytest.mark.parametrize('reply', [
+    'The dentist costs CHF 30.11.',
+    'The dentist costs 30.11 CHF.',
+    'Due 30.11, amount CHF 999.99.',
+    'Fällig am 30.11.2026; Betrag 999.99.',
+])
+def test_date_exclusion_does_not_hide_unsupported_money(reply):
+    actual, grounded = banking.grounded_reply(reply, [{'total_chf':'440.00'}])
+    assert not grounded and actual != reply
+
+
+@pytest.mark.parametrize('question', [
+    'Add the dentist bill to my list and show the dashboard',
+    'Add the dentist bill to my list and show the widget on my dashboard.',
+    'Save this to my dashboard.',
+    'Show my dashboard widgets.',
+    'How do I create a widget?',
+    'Could you explain how to create a widget?',
+    "Don't create a widget.",
+    "Don't make a widget.",
+    "Never build a widget.",
+])
+def test_widget_mentions_and_navigation_do_not_authorize_saves(question):
+    assert not banking.widget_requested(question)
+
+
+@pytest.mark.parametrize('question', [
+    'Create a widget listing upcoming payments.',
+    'Add an upcoming payments widget to my dashboard.',
+    'Save this as a widget.',
+    'Save this chart as a widget on my dashboard.',
+    'Pin this widget to my dashboard.',
+    'Erstelle ein Widget mit meinen Zahlungen.',
+    'Speichere das als Widget.',
+])
+def test_explicit_widget_requests_are_still_supported(question):
+    assert banking.widget_requested(question)
+
+
+def test_non_widget_request_cannot_trigger_save_even_if_model_calls_tool(monkeypatch):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    async def api(token, path, params=None):
+        return {'first_name':'Verified','last_name':'Customer'} if path=='/customer' else {'today':'2026-11-27'}
+    analysis=banking.remember('actual',{'kind':'upcoming','title':'Bills','items':[{'amount_chf':'440.00'}]})
+    class ToolMessage:
+        def __init__(self,name,args):
+            self.name,self.args=name,args
+            self.tool_calls=[SimpleNamespace(id='call1',function=SimpleNamespace(name=name,arguments=args))]
+        def model_dump(self,**kwargs):
+            return {'role':'assistant','tool_calls':[{'id':'call1','type':'function','function':{'name':self.name,'arguments':self.args}}]}
+    replies=iter([ToolMessage('get_upcoming_payments','{}'),
+                  ToolMessage('save_widget','{"analysis_id":"'+analysis['analysis_id']+'"}'),
+                  SimpleNamespace(content='See the bill list.',tool_calls=None)])
+    async def complete(messages,tools):return next(replies)
+    async def run_tool(name,args,token):
+        if name=='get_upcoming_payments':return analysis
+        pytest.fail('A navigation/list request must never reach the save tool')
+    async def unexpected_save(*args,**kwargs):
+        pytest.fail('A navigation/list request must never auto-save a widget')
+    monkeypatch.setattr(banking,'bank_get',api)
+    monkeypatch.setattr(banking,'complete',complete)
+    monkeypatch.setattr(banking,'run_tool',run_tool)
+    monkeypatch.setattr(banking,'save_widget',unexpected_save)
+    response=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Add the dentist bill to my list and show the dashboard'}],
+        'context':{'access_token':'actual'}})
+    assert response.status_code==200
+    assert not any(r.get('kind')=='widget_saved' for r in response.json()['results'])

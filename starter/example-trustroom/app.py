@@ -402,10 +402,22 @@ def model_view(result: dict) -> dict:
 
 
 def widget_requested(text: str) -> bool:
-    """Authorise snapshot creation only from an explicit request in the user's own message."""
-    if re.search(r"\b(don't|do not|never|nicht)\s+(create|save|pin|add|store|erstellen|speichern)\b|\bwithout\s+(saving|creating)\b|\bkein(?:e|en)?\s+widget\b", text, re.I):
+    """Require an explicit widget creation/save request, not dashboard navigation."""
+    if not re.search(r"\bwidgets?\b", text, re.I):
         return False
-    return bool(re.search(r"\b(create|save|pin|add|store|erstelle|erstellen|speichere|speichern)\b.{0,160}\b(widget|dashboard)\b", text, re.I))
+    actions = r"(?:create|make|build|save|pin|add|store|erstelle|erstellen|speichere|speichern)"
+    if re.search(rf"\b(don't|do not|never|nicht)\s+{actions}\b|\bwithout\s+(saving|creating)\b|\bkein(?:e|en)?\s+widget\b", text, re.I):
+        return False
+    # A verb and an unrelated later mention of a dashboard/widget are not consent.
+    for clause in re.split(r"[.!?;\n]|\b(?:and|but|then|und|aber|dann)\b", text, flags=re.I):
+        if re.search(r"\b(?:how|explain|describe|wie|erkläre|erklären)\b", clause, re.I):
+            continue
+        modifiers = r"(?:(?!(?:to|on|in|show|list)\b)[\w'-]+\s+){0,4}"
+        direct = rf"\b{actions}\s+{modifiers}widgets?\b"
+        as_widget = rf"\b{actions}\b.{{0,80}}\b(?:as|als)\s+(?:(?:a|an|the|ein|einen|das|dieses)\s+)?widgets?\b"
+        if re.search(direct, clause, re.I) or re.search(as_widget, clause, re.I):
+            return True
+    return False
 
 
 def grounded_reply(reply: str, results: list[dict]) -> tuple[str, bool]:
@@ -427,10 +439,23 @@ def grounded_reply(reply: str, results: list[dict]) -> tuple[str, bool]:
                 pass
     for result in results:
         collect(result)
+    # Bare Swiss dates can look exactly like decimal amounts. Record valid date
+    # spans, but never exempt a number explicitly labelled CHF from money checks.
+    date_spans = []
+    for candidate in re.finditer(r"(?<![\w.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\.?(?![\w.])", reply):
+        day, month, year = candidate.groups()
+        try:
+            date(int(year) if year else 2000, int(month), int(day))
+        except ValueError:
+            continue
+        date_spans.append(candidate.span())
+
     # Dates and booking IDs are not treated as financial amounts. Currency-prefixed,
     # currency-suffixed and decimal money-like values must occur in verified data.
-    pattern = r"CHF\s*[~≈]?\s*([-+]?\d[\d,'’]*(?:\.\d{1,2})?)|([-+]?\d[\d,'’]*(?:\.\d{1,2})?)\s*CHF|(?<![\w.-])([-+]?\d[\d,'’]*\.\d{2})(?![\w.-])"
+    pattern = r"CHF\s*[~≈]?\s*([-+]?\d[\d,'’]*(?:\.\d{1,2})?)|([-+]?\d[\d,'’]*(?:\.\d{1,2})?)\s*CHF|(?<![\w.-])([-+]?\d[\d,'’]*\.\d{2})(?!\w|\.\d)"
     for match in re.finditer(pattern, reply):
+        if match.group(3) is not None and any(start <= match.start(3) and match.end(3) <= end for start, end in date_spans):
+            continue
         number = next(v for v in match.groups() if v is not None)
         value = Decimal(number.replace(",", "").replace("'", "").replace("’", ""))
         if value.quantize(Decimal("0.01")) not in allowed:
