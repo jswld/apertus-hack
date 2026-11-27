@@ -705,6 +705,11 @@ def emergency_usage_requested(question: str) -> bool:
                 and re.search(r"\b(?:how often|how many|withdraw\w*|used|use|haufig|entnahm\w*)\b", text))
 
 
+def fund_usage_reply(result: dict) -> str:
+    return (f"You used your emergency fund for {result['count']} outgoing transactions in the requested period, "
+            f"totalling CHF {money(result['debit_chf'])}. Own-account transfers are included.")
+
+
 def finish_chat(start, reply, results=None, tools=None, last_analysis=None, grounded=True, rewritten=False):
     return {"reply": reply, "results": results or [], "model": LLM_NAME,
             "elapsed_ms": round((time.perf_counter() - start) * 1000), "tools": tools or [],
@@ -1230,6 +1235,11 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
         reply = "The verified results are below. A snapshot widget has been saved to your dashboard."
     elif wants_widget:
         reply = "No widget was saved. Please retrieve the requested data and try again."
+    if fund_account and not wants_widget:
+        fund_result = next((r for r in reversed(results) if r.get("kind") == "transactions"
+                            and r.get("account_id") == fund_account and "debit_chf" in r), None)
+        if fund_result:
+            reply = fund_usage_reply(fund_result)
     draft = reply
     reply, reply_grounded = grounded_reply(draft, results)
     reply_rewritten = False

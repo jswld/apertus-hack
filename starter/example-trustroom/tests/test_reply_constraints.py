@@ -402,3 +402,10 @@ def test_chart_prose_drops_comparatives_not_computed_by_tools():
     result = [{"kind": "transactions", "display": "bar"}]
     text = "The chart shows monthly spending. The highest spending month was July and the lowest was June."
     assert banking.compact_prose(text, result, "Show monthly spending as a chart.") == "The chart shows monthly spending."
+
+
+def test_emergency_frequency_counts_withdrawals_not_months():
+    result = {"count": 7, "debit_chf": "1800.00", "months": [{"month": "2026-10"}, {"month": "2026-11"}]}
+    reply = banking.fund_usage_reply(result)
+    assert "7 outgoing transactions" in reply and "1800.00" in reply
+    assert "twice" not in reply and banking.grounded_reply(reply, [result])[1]
