@@ -7,6 +7,7 @@
 body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;background:white}h1{font-size:20px;margin:0}#where,.muted{color:#5d6a70;font-size:12px}#chat{display:flex;flex-direction:column;gap:12px;margin:18px 0}.msg{padding:10px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}.user{align-self:flex-end;background:#2e6b66;color:white;max-width:85%}.assistant,.result{background:#f0f4f3;align-self:stretch}.error{background:#fdecea;color:#a12622}input,button{font:inherit}input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #8ba6a3;border-radius:8px}button{cursor:pointer;border:1px solid #b7cac7;border-radius:5px;background:white;color:#22534f;padding:5px 9px}button:hover{background:#e2eeeb}.result{border:1px solid #d6e1df;border-radius:8px;padding:12px;overflow:auto}.result h2{font-size:15px;margin:0 0 5px}.result p{margin:5px 0}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:6px;border-bottom:1px solid #d6e1df;vertical-align:top}.num{text-align:right;white-space:nowrap}.bars{display:grid;gap:8px;margin:10px 0}.barrow{display:grid;grid-template-columns:65px 1fr 95px;gap:8px;align-items:center;text-align:left;border:0;background:transparent;padding:0}.bar{background:#2e6b66;height:20px;min-width:2px;border-radius:3px}.notice{border-left:3px solid #b38124;padding-left:8px;font-size:12px}.examples{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}details{margin-top:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}
 .assistant{white-space:normal}.assistant p,.assistant ul,.assistant ol{margin:0 0 8px}.assistant>:last-child{margin-bottom:0}.assistant ul,.assistant ol{padding-left:24px}
 .receipt{border:1px solid #d6e1df;border-radius:8px;padding:10px 12px;margin:0}.receipt summary{cursor:pointer;font-weight:600}.receipt ol{padding-left:22px}.receipt li{margin:7px 0}.receipt li[data-state="running"]{color:#22534f}.receipt li[data-state="failed"]{color:#a12622}.receipt button{margin:3px 0 0 6px}
+.draft-options{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.draft-options label{display:flex;align-items:center;gap:6px}.draft-options input{width:auto;padding:5px}.draft-body{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}.draft-output{margin-top:12px}.draft-options select{font:inherit}
 </style>
 </head>
 <body>
@@ -88,6 +89,46 @@ function documentLink(parent,path,label,filename="document.pdf"){
   const url=URL.createObjectURL(await response.blob()),a=node("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
  }catch(error){show("error",error.message)}};
 }
+function offerDraft(card,result,kind){
+ const token=context?.access_token,form=node("form",undefined,card),fields=node("fieldset",undefined,form,"draft-options");
+ node("legend",kind==="instalment_request"?"Instalment request":"Summary sections",fields);
+ const includes=new Map();let count,first;
+ if(kind==="instalment_request"){
+  count=node("input",undefined,node("label","Instalments",fields));count.type="number";count.min="2";count.max="4";count.value="3";count.required=true;
+  first=node("input",undefined,node("label","First instalment date",fields));first.type="date";first.min=context?.today||"";first.required=true;
+  node("p","Proposed instalments are 30 days apart. The creditor must accept the request.",form,"muted");
+ }else{
+  for(const [key,label] of [["balance","Balance"],["upcoming_bills","Upcoming bills"],["remaining","Remaining"],["emergency_fund","Emergency fund"],["child_support","Child support"]]){
+   const box=node("input",undefined,node("label",label,fields));box.type="checkbox";box.checked=["balance","upcoming_bills","remaining"].includes(key);includes.set(key,box);
+  }
+ }
+ const language=node("select",undefined,node("label","Draft language",fields));
+ for(const [value,label] of [["de","German"],["fr","French"],["en","English"]]){const option=node("option",label,language);option.value=value}
+ const button=node("button",kind==="instalment_request"?"Draft an instalment request":"Prepare a summary for budget counselling",form);button.type="submit";
+ node("p","Draft only. Nothing has been sent.",form,"notice");
+ const output=node("div",undefined,form,"draft-output");let busy=false;
+ form.onsubmit=async event=>{
+  event.preventDefault();if(busy||!token||token!==context?.access_token)return;
+  const selected=[...includes].filter(([,box])=>box.checked).map(([key])=>key);
+  if(kind==="counselling_summary"&&!selected.length){output.replaceChildren();node("p","Select at least one section.",output,"error");return}
+  busy=true;fields.disabled=true;button.disabled=true;output.replaceChildren();node("p","Preparing and validating your draft…",output,"muted");
+  try{
+   const payload={kind,analysis_id:result.analysis_id,context:{access_token:token},language:language.value};
+   if(kind==="instalment_request"){payload.instalments=Number(count.value);payload.first_date=first.value}else payload.include=selected;
+   const response=await fetch("/api/drafts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}),draft=await response.json();
+   if(token!==context?.access_token)return;
+   if(!response.ok)throw new Error(typeof draft.detail==="string"?draft.detail:"The draft could not be prepared. Please retry.");
+   if(!draft.validated)throw new Error("The draft could not be validated. Please retry.");
+   output.replaceChildren();node("h3",draft.subject,output);node("div",draft.body,output,"draft-body");
+   if(draft.plan){node("h3","Proposed plan",output);table(output,["Date","CHF"],draft.plan.map(p=>[p.date,chf(p.amount_chf)]))}
+   node("p",draft.notice,output,"notice");
+   node("p",`${draft.used_fallback?"Validated template":"Validated Apertus draft"} · ${draft.model}`,output,"muted");
+   const copy=node("button","Copy draft",output);copy.type="button";
+   copy.onclick=async()=>{if(token!==context?.access_token)return;try{await navigator.clipboard.writeText(draft.subject+"\n\n"+draft.body);copy.textContent="Copied"}catch{copy.textContent="Select the text below to copy";const text=node("textarea",draft.subject+"\n\n"+draft.body,output);text.readOnly=true;text.style.width="100%";text.rows=12;text.select()}};
+  }catch(error){if(token===context?.access_token){output.replaceChildren();node("p",error.message,output,"error")}}
+  finally{busy=false;fields.disabled=false;button.disabled=false}
+ };
+}
 function renderDocument(d){
  const card=node("section",undefined,$("chat"),"result");node("h2",d.filename,card);
  const f=d.fields;
@@ -98,6 +139,7 @@ function renderDocument(d){
  table(card,["Field","Extracted value"],Object.entries(f).map(([k,v])=>[k,v??"Not identified"]));
  for(const candidate of d.candidates||[]){node("p",`${candidate.payment_id} · ${candidate.creditor} · ${candidate.currency} ${chf(candidate.amount)} · ${candidate.due_date}`,card);source(card,"/payments?tab=pending",candidate.payment_id)}
  node("p",d.reason,card);documentLink(card,d.content_path,"Open document",d.filename);
+ if(["matched","new"].includes(d.status))offerDraft(card,d,"instalment_request");
 }
 async function uploadPDF(file){
  if(pending||!context?.access_token||!file)return;
@@ -194,6 +236,7 @@ function render(result){
   node("p",`Balance CHF ${chf(result.current_balance_chf)} · Bills CHF ${chf(result.total_chf)} · Remainder CHF ${chf(result.remaining_chf)}`,card);
   table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");documentLink(box,r.source_path,"Open document");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
   offerCalendar(card,result);
+  offerDraft(card,result,"counselling_summary");
  }else if(result.kind==="widget_saved"){
   node("p","Snapshot saved to your banking dashboard.",card);source(card,result.source_path,"Open dashboard");send("widgets-changed",{dashboard_id:result.dashboard_id});
  }

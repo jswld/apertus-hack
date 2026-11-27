@@ -75,7 +75,7 @@ class Element{
 global.Node=Element;
 function node(tag,text,parent){const n=new Element(tag);n.textContent=text??'';if(parent)parent.append(n);return n}
 const chat=new Element('chat'),$=()=>chat,chf=n=>Number(n).toFixed(2);
-function table(){} function source(){} function documentLink(){}
+ function table(){} function source(){} function documentLink(){} function offerDraft(){}
 let context={access_token:'owner'},calls=[],options,fail=false,deferred=null,draws=0;
 const sent=[];function send(type,payload){sent.push({type,...payload})}
 const forecast={bills:[{source_id:'bill',due_date:'2026-11-30'}],changes:[]};
