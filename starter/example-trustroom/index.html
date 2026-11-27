@@ -17,14 +17,14 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 <script>
 const $=id=>document.getElementById(id);
 const host=new URL(document.referrer||location.href).origin;
-let context=null,pending=false;
+let context=null,pending=false,lastAnalysisId=null;
 const messages=[];
 function send(type,payload={}){parent.postMessage({protocol:"trustroom",version:1,type,payload},host)}
 window.addEventListener("message",event=>{
  if(event.origin!==host||event.source!==parent||event.data?.protocol!=="trustroom")return;
  if(event.data.type!=="context")return;
  const next=event.data.payload;
- if(context?.access_token!==next.access_token){messages.length=0;$("chat").replaceChildren()}
+ if(context?.access_token!==next.access_token){messages.length=0;lastAnalysisId=null;$("chat").replaceChildren()}
  context=next;
  $("where").textContent=`${context.customer?.first_name||"Your"}’s workspace · banking date ${context.today}`;
  const {access_token,...safe}=context;$("context").textContent=JSON.stringify(safe,null,2);
@@ -74,9 +74,10 @@ async function ask(question){
  const token=context.access_token;pending=true;$("question").disabled=true;$("question").value="";
  messages.push({role:"user",content:question});show("user",question);$("status").textContent="Looking up your banking records…";
  try{
-  const response=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,context})});
+  const response=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,context,last_analysis_id:lastAnalysisId})});
   const body=await response.json();if(token!==context?.access_token)return;
   if(!response.ok)throw new Error(typeof body.detail==="string"?body.detail:"The request failed. Please retry.");
+  lastAnalysisId=body.last_analysis_id||null;
   messages.push({role:"assistant",content:body.reply});show("assistant",body.reply);
   for(const result of body.results||[])render(result);
   $("status").textContent=`${body.model} · ${(body.elapsed_ms/1000).toFixed(2)} s`;

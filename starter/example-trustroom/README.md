@@ -5,6 +5,8 @@ results; Python computes totals, monthly groups, upcoming-payment balances and w
 All tools are in `app.py`'s `LOCAL_TOOLS`. The backend forwards the logged-in customer's bearer
 token to the fixed banking API. Neither names nor customer IDs select whose records are read.
 The client-supplied name and clock are replaced with the authenticated API profile/reference date.
+Account selectors resolve against that token’s accounts: exact ID/IBAN or an unambiguous account
+type such as `current`. Unknown selectors and ambiguous savings selections are rejected.
 
 ## Run locally while developing
 
@@ -47,7 +49,10 @@ No MCP changes or tools are required for these banking queries.
 - `get_upcoming_payments`: inclusive period and one selected account. Computes a dated balance
   after each bill and a remainder. Everyday spending and future income are explicitly excluded.
 - `save_widget`: saves a code-built snapshot from a short-lived analysis reference owned by the
-  same bearer token. All dashboard reads/writes use that token too. No payment actions exist.
+  same bearer token. The browser carries its reference across turns, so “Save this as a widget”
+  can save the previous verified snapshot; Apertus may still re-query its period. References expire after 30 minutes
+  and are cleared when the customer session changes. All dashboard reads/writes use that token too.
+  No payment actions exist.
 
 The interface renders deterministic result cards, source buttons and monthly bar charts;
 financial arithmetic never depends on model-generated calculations. Financial amounts in the
@@ -67,6 +72,9 @@ and is displayed in the UI and logged with model ID and tool names. It is not ti
 Expected Daniela A1–A4 answers were recorded in the private Hack Plan before testing. Test
 fixtures here use synthetic records; runtime queries never read the seed CSVs. Historical
 “last N months” uses complete calendar months; next 30 dates includes today through today+29.
+Event-based periods need a customer-confirmed or API-scheduled date. If a future event is not
+scheduled, the app asks for its date rather than treating historical patterns as a confirmed date
+or silently substituting 30 days.
 October has no identifiable online-shop debits, but bookings do not record purchase channel.
 Do not mistake a zero text match for proof that every purchase's channel is known.
 

@@ -362,3 +362,114 @@ def test_non_widget_request_cannot_trigger_save_even_if_model_calls_tool(monkeyp
         'context':{'access_token':'actual'}})
     assert response.status_code==200
     assert not any(r.get('kind')=='widget_saved' for r in response.json()['results'])
+
+
+@pytest.mark.parametrize('reference_state', ['valid', 'foreign', 'expired'])
+def test_followup_save_uses_only_owned_live_previous_snapshot(monkeypatch, reference_state):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    owner = 'another-customer' if reference_state == 'foreign' else 'actual'
+    analysis = banking.remember(owner, {'kind':'upcoming','title':'Specific period',
+        'from_date':'2026-11-27','to_date':'2026-12-23','account_id':'PRIVATE',
+        'items':[{'amount_chf':'440.00'}]})
+    reference = analysis['analysis_id']
+    if reference_state == 'expired':
+        created, digest, result = banking.RESULTS[reference]
+        banking.RESULTS[reference] = (created - 1801, digest, result)
+    async def api(token, path, params=None):
+        assert token == 'actual'
+        return {'first_name':'Verified','last_name':'Customer'} if path == '/customer' else {'today':'2026-11-27'}
+    async def complete(messages, tools):
+        assert (reference in messages[0]['content']) == (reference_state == 'valid')
+        if reference_state == 'valid' and not saves:
+            args = '{"analysis_id":"' + reference + '"}'
+            data = {'role':'assistant','tool_calls':[{'id':'save1','type':'function',
+                    'function':{'name':'save_widget','arguments':args}}]}
+            return SimpleNamespace(tool_calls=[SimpleNamespace(id='save1',function=SimpleNamespace(
+                name='save_widget',arguments=args))], model_dump=lambda **kw: data)
+        return SimpleNamespace(content='Ready.', tool_calls=None)
+    saves = []
+    async def save(token, analysis_id, **kwargs):
+        saves.append((token, analysis_id))
+        return {'kind':'widget_saved','widget_id':'W1','dashboard_id':'D1'}
+    monkeypatch.setattr(banking, 'bank_get', api)
+    monkeypatch.setattr(banking, 'complete', complete)
+    monkeypatch.setattr(banking, 'save_widget', save)
+    monkeypatch.setitem(banking.LOCAL_TOOLS, 'save_widget', (save, banking.LOCAL_TOOLS['save_widget'][1]))
+    response = TestClient(banking.app).post('/api/chat', json={
+        'messages':[{'role':'user','content':'Save this as a widget'}],
+        'last_analysis_id':reference, 'context':{'access_token':'actual'}})
+    assert response.status_code == 200
+    if reference_state == 'valid':
+        assert saves == [('actual', reference)]
+        assert response.json()['last_analysis_id'] == reference
+    else:
+        assert saves == []
+        assert response.json()['last_analysis_id'] is None
+        assert 'No widget was saved' in response.json()['reply']
+
+
+def test_new_question_does_not_receive_previous_selection_reference(monkeypatch):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    previous = banking.remember('actual', {'kind':'transactions','title':'Empty category', 'items':[]})
+    async def api(token, path, params=None):
+        return {'first_name':'Verified','last_name':'Customer'} if path == '/customer' else {'today':'2026-11-27'}
+    async def complete(messages, tools):
+        assert previous['analysis_id'] not in messages[0]['content']
+        return SimpleNamespace(content='A fresh analysis.', tool_calls=None)
+    monkeypatch.setattr(banking, 'bank_get', api)
+    monkeypatch.setattr(banking, 'complete', complete)
+    response = TestClient(banking.app).post('/api/chat', json={
+        'messages':[{'role':'user','content':'Did I pay rent in each of the last three months?'}],
+        'last_analysis_id':previous['analysis_id'],'context':{'access_token':'actual'}})
+    assert response.status_code == 200
+
+
+def test_generic_historical_query_resolves_account_type_before_api(monkeypatch):
+    async def api(token, path, params=None):
+        assert token == 'actual'
+        if path == '/accounts':
+            return {'items':[{'account_id':'TOKEN-OWNED-ID','type':'current'}]}
+        if path == '/standing-orders':
+            return {'items':[]}
+        assert path == '/bookings' and params['account'] == 'TOKEN-OWNED-ID'
+        return {'items':[], 'total':0}
+    monkeypatch.setattr(banking, 'bank_get', api)
+    result=run(banking.get_transactions('actual', '2026-10-01','2026-10-31', account_id='current'))
+    assert result['account_id'] == 'TOKEN-OWNED-ID'
+
+
+def test_account_balance_lookup_accepts_unique_type_without_including_savings(monkeypatch):
+    async def api(token, path, params=None):
+        assert token == 'actual' and path == '/accounts'
+        return {'items':[{'account_id':'PRIVATE','type':'current','current_balance_chf':'10.00'},
+                         {'account_id':'SAVINGS','type':'savings','current_balance_chf':'99.00'}]}
+    monkeypatch.setattr(banking, 'bank_get', api)
+    result=run(banking.get_accounts('actual','current'))
+    assert [r['account_id'] for r in result['items']] == ['PRIVATE']
+    assert result['total_current_accounts_chf'] == '10.00'
+
+
+def test_new_widget_request_cannot_silently_save_unrelated_previous_analysis(monkeypatch):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    previous = banking.remember('actual', {'kind':'transactions','title':'Old spending',
+                                          'items':[{'amount_chf':'-12.00'}]})
+    async def api(token, path, params=None):
+        return {'first_name':'Verified','last_name':'Customer'} if path == '/customer' else {'today':'2026-11-27'}
+    async def complete(messages, tools):
+        return SimpleNamespace(content='Could not retrieve the new data.', tool_calls=None)
+    async def unexpected_save(*args, **kw):
+        pytest.fail('A new widget request must not auto-save an unrelated old result')
+    monkeypatch.setattr(banking, 'bank_get', api)
+    monkeypatch.setattr(banking, 'complete', complete)
+    monkeypatch.setattr(banking, 'save_widget', unexpected_save)
+    response=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Create a widget listing payments due in the next 30 days.'}],
+        'last_analysis_id':previous['analysis_id'],'context':{'access_token':'actual'}})
+    assert response.status_code == 200
+    assert 'No widget was saved' in response.json()['reply']
