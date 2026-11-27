@@ -98,7 +98,9 @@ def explicit_dates(text: str, today: date, future: bool = False) -> list[date]:
                 supplied_year = True
             else:
                 if kind == "swiss":
-                    day, _, month, year = match.groups()
+                    day, separator, month, year = match.groups()
+                    if separator == "/" and year is None and re.match(r"\s+of\b", text[match.end():]):
+                        continue  # A fraction such as "3/4 of my income", not a calendar date.
                     month = int(month)
                 else:
                     day, month_name, year = match.groups()
@@ -112,6 +114,8 @@ def explicit_dates(text: str, today: date, future: bool = False) -> list[date]:
                 if future and not supplied_year and value < today:
                     value = date(year + 1, month, day)
             except ValueError as error:
+                if kind != "words":
+                    continue  # Numeric tokens can be amounts or fractions.
                 raise HTTPException(422, "That calendar date is invalid. Please give a valid date.") from error
             found.append((match.start(), value))
             spans.append(match.span())
@@ -444,8 +448,8 @@ async def get_recent_transactions(token: str, count: int = 1, account_id: str = 
 
 def requested_direction(question: str) -> str | None:
     text = normalised_words(question)
-    debit = bool(re.search(r"\b(?:spend|spending|spendings|spent|expenses?|payments?|outgoings?|outflows?|debits?)\b", text))
-    credit = bool(re.search(r"\b(?:income|earnings|credits?|salary|salaries|wages?)\b", text))
+    debit = bool(re.search(r"\b(?:spend|spending|spendings|spent|expenses?|payments?|outgoings?|outflows?|debits?|costs?|bills?|kosten|ausgaben|ausgegeben|depenses?|frais)\b", text))
+    credit = bool(re.search(r"\b(?:income|earnings|credits?|salary|salaries|wages?|einnahmen|lohn|revenus?)\b", text))
     return ("debit" if debit else "credit") if debit != credit else None
 
 

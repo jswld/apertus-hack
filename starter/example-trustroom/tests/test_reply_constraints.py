@@ -282,3 +282,32 @@ def test_unrelated_old_date_and_model_guessed_salary_date_are_not_customer_confi
     plan = banking.constrain_timeframe(banking.TimeframePlan(kind='future_period', needs_date=False,
         from_date='2026-11-27', to_date='2026-12-23'), history, {'today': '2026-11-27'})
     assert plan.needs_date and plan.question == 'When do you expect your next salary?'
+
+
+@pytest.mark.parametrize('question,expected', [
+    ('Show me my fixed costs compared to my income', None),
+    ('How much did I spend', 'debit'),
+    ('Was hab ich ausgegeben?', 'debit'),
+])
+def test_review_direction_examples_preserve_mixed_b6(question, expected):
+    assert banking.requested_direction(question) == expected
+    if expected is None:
+        arguments = {'direction': 'all', 'exclude_internal_transfers': False}
+        assert banking.constrain_transaction_query('get_transactions', arguments, question) == arguments
+
+
+def test_review_multilingual_cost_and_income_words():
+    for word in ('cost', 'costs', 'fixed costs', 'bills', 'Kosten', 'Ausgaben', 'ausgegeben', 'dépenses', 'frais'):
+        assert banking.requested_direction(word) == 'debit'
+    for word in ('Einnahmen', 'Lohn', 'revenu', 'revenus'):
+        assert banking.requested_direction(word) == 'credit'
+    for question in ('Kosten verglichen mit meinen Einnahmen', 'Ausgaben und Lohn', 'dépenses comparées à mes revenus', 'frais et revenu'):
+        assert banking.requested_direction(question) is None
+
+
+@pytest.mark.parametrize('question', ['Can I afford 45.90 for shoes?', '3/4 of my income', '2026-90-45'])
+def test_numeric_amounts_fractions_and_invalid_numeric_dates_are_not_calendar_dates(question):
+    assert banking.explicit_dates(question, date(2026, 11, 27)) == []
+    plan = banking.constrain_timeframe(banking.TimeframePlan(kind='mixed_or_other', needs_date=False),
+        [banking.Message(role='user', content=question)], {'today': '2026-11-27'})
+    assert not plan.needs_date and plan.to_date == ''
