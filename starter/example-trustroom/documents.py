@@ -222,12 +222,13 @@ async def _match_payments(http, api, headers, fields, errors):
 
     candidates = []
     for payment in items:
-        if _amount(payment["amount"]) != _amount(fields["amount"]) or payment["currency"] != fields["currency"]:
+        if payment["currency"] != fields["currency"]:
             continue
         source_id = payment["source_id"]
         detail = {}
-        # The derived view has no IBAN or invoice field. Fetch only candidates
-        # with the same amount/currency, scoped with this very same bearer token.
+        # The derived view has no IBAN or invoice field. Compare payee identity
+        # before amount: a reminder fee can change an already scheduled bill.
+        # Detail retrieval always uses this very same bearer token.
         if str(source_id).startswith("PAY-"):
             response = await http.get(f"{api}/payments/{source_id}", headers=headers)
             response.raise_for_status()
@@ -241,12 +242,17 @@ async def _match_payments(http, api, headers, fields, errors):
         # A name/invoice duplicate with contradictory account details needs
         # review, rather than being silently counted as a new obligation.
         conflicts = []
+        amount_matches = _amount(payment["amount"]) == _amount(fields["amount"])
+        if not amount_matches:
+            conflicts.append("amount")
         if fields["iban"] and iban and not iban_matches:
             conflicts.append("iban")
         if fields["reference"] and detail.get("reference") and (
                 _normalise(fields["reference"]) != _normalise(detail["reference"])):
             conflicts.append("reference")
-        evidence = ["amount", "currency", "iban" if iban_matches else "creditor"]
+        evidence = ["currency", "iban" if iban_matches else "creditor"]
+        if amount_matches:
+            evidence.insert(0, "amount")
         invoice = fields["invoice_number"]
         text = " ".join(str(x or "") for x in (payment.get("description"), detail.get("message"),
                                                 detail.get("invoice_number")))
@@ -256,7 +262,8 @@ async def _match_payments(http, api, headers, fields, errors):
         candidates.append({"payment_id": source_id, "due_date": payment["due_date"],
                            "creditor": payment["payee_name"], "amount": payment["amount"],
                            "currency": payment["currency"], "evidence": evidence,
-                           "invoice_verified": invoice_matches, "conflicts": conflicts})
+                           "invoice_verified": invoice_matches, "conflicts": conflicts,
+                           "reason": "amount differs (e.g. reminder fee)" if not amount_matches else None})
 
     if not candidates:
         return {"status": "new", "payment_id": None, "candidates": [],
@@ -272,7 +279,8 @@ async def _match_payments(http, api, headers, fields, errors):
         return {"status": "matched", "payment_id": verified[0]["payment_id"],
                 "candidates": candidates, "reason": "Existing upcoming payment; do not count this bill again."}
     return {"status": "ambiguous", "payment_id": None, "candidates": candidates,
-            "reason": "Several possible payments or an unverified invoice number; customer review is required."}
+            "reason": ("amount differs (e.g. reminder fee)" if any("amount" in p["conflicts"] for p in candidates)
+                       else "Several possible payments or an unverified invoice number; customer review is required.")}
 
 
 async def analyse_document(token, file_bytes, filename) -> dict:

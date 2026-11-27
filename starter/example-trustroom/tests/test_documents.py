@@ -10,6 +10,7 @@ other personas' files into Daniela's account.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -59,6 +60,36 @@ EXPECTED = {
     "Verlaengerungsofferte_Festhypothek_0880-4471.02_Baumann.pdf": None,
     "Zinsausweis_Hypothek_2025_Baumann.pdf": None,
 }
+FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures"
+SYNTHETIC = json.loads((FIXTURE_ROOT / "expected.json").read_text())
+SYNTHETIC_TOKEN = "synthetic-fixture-token-only"
+
+
+async def synthetic_reconcile(fields, errors):
+    """Run real matching code against our frozen, token-scoped HTTP responses."""
+    def handler(request):
+        assert request.url.host == "fixture-bank.test"
+        assert request.headers["Authorization"] == f"Bearer {SYNTHETIC_TOKEN}"
+        if request.url.path == "/api/system/info":
+            return httpx.Response(200, json={"today": SYNTHETIC["today"]})
+        if request.url.path == "/api/upcoming-payments":
+            return httpx.Response(200, json={"items": SYNTHETIC["upcoming_payments"]})
+        payment_id = request.url.path.removeprefix("/api/payments/")
+        if payment_id in SYNTHETIC["payment_details"]:
+            return httpx.Response(200, json=SYNTHETIC["payment_details"][payment_id])
+        raise AssertionError(f"Unexpected synthetic API path: {request.url.path}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        return await documents._match_payments(http, "http://fixture-bank.test/api",
+            {"Authorization": f"Bearer {SYNTHETIC_TOKEN}"}, fields, errors)
+
+
+def score_match(actual, expected):
+    if actual is None:
+        return False
+    return (actual["status"] == expected["status"] and actual["payment_id"] == expected["payment_id"]
+            and sorted(p["payment_id"] for p in actual["candidates"]) == sorted(expected["candidate_ids"])
+            and ("reason" not in expected or actual["reason"] == expected["reason"]))
 
 
 class ValidationTests(unittest.TestCase):
@@ -146,6 +177,26 @@ class MatchingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(candidate["conflicts"], ["amount"])
         self.assertTrue(candidate["invoice_verified"])
         self.assertNotIn("amount", candidate["evidence"])
+
+    async def test_fee_reminder_matches_payee_by_name_or_by_iban(self):
+        for fields in [{**GOOD, "iban": None}, {**GOOD, "creditor": "Different trading name"}]:
+            with self.subTest(fields=fields):
+                result, _ = await self.match(items=[{**PAYMENT, "amount": 420}], fields=fields)
+                self.assertEqual(result["status"], "ambiguous")
+                self.assertEqual(result["reason"], "amount differs (e.g. reminder fee)")
+                self.assertEqual(result["candidates"][0]["payment_id"], "PAY-0244")
+
+    async def test_exact_match_cannot_hide_changed_amount_candidate(self):
+        result, _ = await self.match(items=[PAYMENT, {**PAYMENT, "source_id": "PAY-OTHER", "amount": 420}])
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertIsNone(result["payment_id"])
+        self.assertEqual(len(result["candidates"]), 2)
+
+    async def test_frozen_synthetic_reconciliation_expectations(self):
+        for case in SYNTHETIC["cases"]:
+            with self.subTest(case=case["filename"]):
+                result = await synthetic_reconcile(case["fields"], [])
+                self.assertTrue(score_match(result, case["expected_match"]), result)
 
     async def test_same_name_wrong_iban_cannot_match(self):
         result, _ = await self.match(details={"PAY-0244": {**DETAIL, "payee_iban": "CH0000000000000000000"}})
@@ -343,12 +394,25 @@ async def live_evaluate(output):
 
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     root = Path(__file__).resolve().parents[2] / "resources/Demodaten/Dokumente"
-    paths = sorted(root.rglob("*.pdf"))
-    assert {p.name for p in paths} == set(EXPECTED), "Sample set changed; check fixtures first"
+    supplied = sorted(root.rglob("*.pdf"))
+    assert {p.name for p in supplied} == set(EXPECTED), "Sample set changed; check fixtures first"
+    assert {p.name for p in FIXTURE_ROOT.glob("*.pdf")} == {c["filename"] for c in SYNTHETIC["cases"]}
+    cases = [{"path": p, "document": str(p.relative_to(root)), "source": "ti&m-supplied",
+              "fields": EXPECTED[p.name], "expected_match": (
+                  {"status": "matched", "payment_id": "PAY-0244", "candidate_ids": ["PAY-0244"]}
+                  if p.name == FILENAME else None)} for p in supplied]
+    cases.extend({**c, "path": FIXTURE_ROOT / c["filename"], "document": "ours/" + c["filename"],
+                  "source": "our-synthetic"} for c in SYNTHETIC["cases"])
+    manifest_sha = hashlib.sha256((FIXTURE_ROOT / "expected.json").read_bytes()).hexdigest()
     rows = []
     ocr_url = os.environ.get("OCR_URL", "http://localhost:8002").rstrip("/")
+    api = os.environ.get("BANKING_API_URL", "http://localhost:8000/api").rstrip("/")
     async with httpx.AsyncClient(timeout=300, follow_redirects=False) as http:
-        for path in paths:
+        login = await http.post(f"{api}/auth/login", json={"username": "daniela", "password": "daniela2026"})
+        login.raise_for_status()
+        headers = {"Authorization": f"Bearer {login.json()['token']}"}
+        for case in cases:
+            path = case["path"]
             start = time.perf_counter()
             response = await http.post(f"{ocr_url}/convert", files={"file": (path.name, path.read_bytes(), "application/pdf")})
             response.raise_for_status()
@@ -359,21 +423,34 @@ async def live_evaluate(output):
                 start = time.perf_counter()
                 try:
                     fields, errors, _ = await documents._extract_fields(http, markdown)
-                    correct = score_fields(fields, EXPECTED[path.name], errors)
+                    correct = score_fields(fields, case["fields"], errors)
                     failure = None
                 except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
                     fields, errors = None, []
                     correct = dict.fromkeys(documents.FIELDS, False)
                     failure = type(exc).__name__
                 extraction_s = time.perf_counter() - start
-                row = {"document": str(path.relative_to(root)), "model": model,
-                       "expected": EXPECTED[path.name] or dict.fromkeys(documents.FIELDS),
+                match, matching_s = None, None
+                if fields is not None and case["expected_match"]:
+                    start = time.perf_counter()
+                    if case["source"] == "our-synthetic":
+                        match = await synthetic_reconcile(fields, errors)
+                    else:
+                        match = await documents._match_payments(http, api, headers, fields, errors)
+                    matching_s = time.perf_counter() - start
+                row = {"document": case["document"], "model": model, "source": case["source"],
+                       "group": "bill" if case["fields"] is not None else "non-bill",
+                       "expected": case["fields"] or dict.fromkeys(documents.FIELDS),
                        "fields": fields, "correct": correct, "validation_errors": errors,
                        "ocr_s": round(ocr_s, 3), "extraction_s": round(extraction_s, 3),
-                       "total_s": round(ocr_s + extraction_s, 3), "failure": failure}
+                       "total_s": round(ocr_s + extraction_s, 3), "failure": failure,
+                       "expected_match": case["expected_match"], "match": match,
+                       "match_correct": score_match(match, case["expected_match"]) if case["expected_match"] else None,
+                       "matching_s": round(matching_s, 3) if matching_s is not None else None,
+                       "synthetic_manifest_sha256": manifest_sha}
                 rows.append(row)
                 Path(output).write_text(json.dumps(rows, ensure_ascii=False, indent=2))
-                print(json.dumps({k: row[k] for k in ("document", "model", "total_s", "correct", "failure")}, ensure_ascii=False), flush=True)
+                print(json.dumps({k: row[k] for k in ("document", "model", "group", "total_s", "correct", "match_correct", "failure")}, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":
