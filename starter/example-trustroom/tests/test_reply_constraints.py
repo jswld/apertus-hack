@@ -260,3 +260,25 @@ def test_record_list_prose_is_compacted_even_without_amounts(monkeypatch, config
     assert calls == 3 and 'older merchant' not in data['reply']
     assert not banking.prose_repeats_cards(data['reply'], data['results'])
     assert data['results'][0]['count'] == 7 and 'ties' in data['reply'].lower()
+
+
+@pytest.mark.parametrize('prior', [
+    [banking.Message(role='user', content='I expect my next salary on 23 December.')],
+    [banking.Message(role='assistant', content='When do you expect your next salary?'),
+     banking.Message(role='user', content='23 December')],
+])
+def test_already_confirmed_salary_date_is_reused(prior):
+    history = [*prior, banking.Message(role='assistant', content='The result is shown below.'),
+        banking.Message(role='user', content='Will my private account cover bills until my next salary?')]
+    plan = banking.constrain_timeframe(banking.TimeframePlan(kind='future_period', needs_date=True), history, {'today': '2026-11-27'})
+    assert not plan.needs_date and plan.question == ''
+    assert (plan.from_date, plan.to_date) == ('2026-11-27', '2026-12-23')
+
+
+def test_unrelated_old_date_and_model_guessed_salary_date_are_not_customer_confirmation():
+    history = [banking.Message(role='user', content='Show spending on 23 December.'),
+        banking.Message(role='assistant', content='Your next salary is probably on 23 December.'),
+        banking.Message(role='user', content='Will bills be covered until my next salary?')]
+    plan = banking.constrain_timeframe(banking.TimeframePlan(kind='future_period', needs_date=False,
+        from_date='2026-11-27', to_date='2026-12-23'), history, {'today': '2026-11-27'})
+    assert plan.needs_date and plan.question == 'When do you expect your next salary?'

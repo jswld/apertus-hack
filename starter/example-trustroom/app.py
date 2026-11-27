@@ -155,8 +155,29 @@ def constrain_timeframe(plan: TimeframePlan, history: list[Message], context: di
             if len(dates) > 1 or not plan.from_date or plan.from_date > plan.to_date:
                 plan.from_date = dates[0].isoformat()
     elif salary_horizon(question):
-        plan.kind, plan.needs_date = "future_period", True
-        plan.from_date = plan.to_date = ""
+        # Reuse only an explicit customer date associated with this event, not an
+        # unrelated old calendar date or a date guessed in an assistant reply.
+        confirmed = None
+        for index in range(len(history) - 2, -1, -1):
+            message = history[index]
+            if message.role != "user":
+                continue
+            linked = re.search(r"\b(?:salary|payday|paycheck|gehalt|lohn|salaire|paie)\b", normalised_words(message.content))
+            linked = linked or (index > 0 and history[index - 1].role == "assistant" and salary_horizon(history[index - 1].content))
+            if not linked:
+                continue
+            try:
+                prior_dates = explicit_dates(message.content, today, future=True)
+            except HTTPException:
+                continue
+            if len(prior_dates) == 1 and prior_dates[0] >= today:
+                confirmed = prior_dates[0]
+                break
+        plan.kind, plan.needs_date = "future_period", confirmed is None
+        plan.from_date = today.isoformat() if confirmed else ""
+        plan.to_date = confirmed.isoformat() if confirmed else ""
+        if confirmed:
+            plan.question, plan.requires_subset = "", False
     if plan.needs_date:
         plan.question = clarification_question(question, plan.question)
     if not plan.needs_date and plan.kind in ("historical_period", "future_period"):
