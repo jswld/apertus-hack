@@ -130,10 +130,22 @@ class MatchingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result["status"], result["payment_id"]), ("matched", "PAY-0244"))
         self.assertEqual(calls[-1].url.path, "/api/payments/PAY-0244")
 
-    async def test_exact_amount_and_currency_not_amount_chf(self):
-        for change in [{"amount": 440.01}, {"currency": "EUR", "amount_chf": 440}]:
-            result, _ = await self.match(items=[{**PAYMENT, **change}])
-            self.assertEqual(result["status"], "new")
+    async def test_different_currency_is_not_matched_using_amount_chf(self):
+        result, _ = await self.match(items=[{**PAYMENT, "currency": "EUR", "amount_chf": 440}])
+        self.assertEqual(result["status"], "new")
+
+    async def test_reminder_fee_same_creditor_iban_invoice_is_ambiguous(self):
+        # Scheduled original CHF 420; reminder CHF 440 includes a CHF 20 fee.
+        result, _ = await self.match(items=[{**PAYMENT, "amount": 420.0}])
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertIsNone(result["payment_id"])
+        self.assertEqual(result["reason"], "amount differs (e.g. reminder fee)")
+        self.assertEqual([p["payment_id"] for p in result["candidates"]], ["PAY-0244"])
+        candidate = result["candidates"][0]
+        self.assertEqual(candidate["amount"], 420)
+        self.assertEqual(candidate["conflicts"], ["amount"])
+        self.assertTrue(candidate["invoice_verified"])
+        self.assertNotIn("amount", candidate["evidence"])
 
     async def test_same_name_wrong_iban_cannot_match(self):
         result, _ = await self.match(details={"PAY-0244": {**DETAIL, "payee_iban": "CH0000000000000000000"}})
