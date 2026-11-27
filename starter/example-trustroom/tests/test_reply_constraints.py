@@ -390,12 +390,11 @@ def test_current_and_past_arrivals_are_credit_calendar_queries(kind, needs_date)
     assert banking.requested_direction(question) == 'credit'
 
 
-def test_french_chart_context_survives_caveat_only_grounding_repair():
+def test_french_chart_prose_is_preserved_without_injecting_a_sentence():
     reply = "Notez que les retraits d'espèces ne sont pas détaillés."
     results = [{'kind': 'transactions', 'display': 'bar'}]
     compacted = banking.compact_prose(reply, results, 'Montre-moi mes dépenses mensuelles sous forme de graphique.')
-    assert 'graphique' in compacted and 'dépenses' in compacted and 'mois' in compacted
-    assert reply in compacted
+    assert compacted == reply
 
 
 def test_chart_prose_drops_comparatives_not_computed_by_tools():
@@ -409,3 +408,321 @@ def test_emergency_frequency_counts_withdrawals_not_months():
     reply = banking.fund_usage_reply(result)
     assert "7 outgoing transactions" in reply and "1800.00" in reply
     assert "twice" not in reply and banking.grounded_reply(reply, [result])[1]
+
+
+@pytest.mark.parametrize('question,start,end', [
+    ('Affiche mes dépenses sur les trois derniers mois en barres.', '2026-08-01', '2026-10-31'),
+    ('Un graphique pour les deux mois précédents.', '2026-09-01', '2026-10-31'),
+    ('Zeige meine Ausgaben der letzten drei Monate als Diagramm.', '2026-08-01', '2026-10-31'),
+    ('Vergleiche die vier vergangenen Monate.', '2026-07-01', '2026-10-31'),
+    ('Meine Kosten der letzten zwölf Monate.', '2025-11-01', '2026-10-31'),
+    ('Show spending for the past two full months.', '2026-09-01', '2026-10-31'),
+    ('Show the last 3 complete months.', '2026-08-01', '2026-10-31'),
+])
+def test_number_word_month_horizon_overrides_wrong_planner_bounds(question, start, end):
+    raw = banking.TimeframePlan(kind='historical_period', needs_date=False,
+        from_date='2026-05-01', to_date='2026-10-31', requires_subset=False)
+    plan = banking.constrain_timeframe(raw, [banking.Message(role='user', content=question)], {'today': '2026-11-27'})
+    assert (plan.from_date, plan.to_date) == (start, end)
+    assert not plan.needs_date and plan.kind == 'historical_period'
+
+
+def test_month_horizon_crosses_calendar_year_using_bank_today():
+    plan = banking.constrain_timeframe(banking.TimeframePlan(kind='recent_records', needs_date=True),
+        [banking.Message(role='user', content='Die letzten zwei Monate bitte.')], {'today': '2027-01-03'})
+    assert (plan.from_date, plan.to_date) == ('2026-11-01', '2026-12-31')
+    assert banking.relative_month_count('Show three payments from last month') is None
+
+
+@pytest.mark.parametrize('question,direction', [
+    ('Did the maintenance payment come in during October?', 'credit'),
+    ('Has the child support payment arrived in October?', 'credit'),
+    ('Ist der Unterhalt im Oktober eingegangen?', 'credit'),
+    ('Est-ce que le versement est arrivé en octobre ?', 'credit'),
+])
+def test_payment_existence_lookup_cannot_be_narrowed_by_a_translated_keyword(question, direction):
+    arguments = banking.constrain_transaction_query('get_transactions', {
+        'from_date': '2026-10-01', 'to_date': '2026-10-31', 'query': 'wrong translated phrase',
+        'booking_ids': [], 'direction': direction}, question)
+    assert arguments['query'] == '' and 'booking_ids' not in arguments
+    assert arguments['direction'] == direction
+
+
+@pytest.mark.parametrize('padding', [0, 110])
+@pytest.mark.parametrize('identify_match', [True, False])
+def test_arrival_lookup_inspects_broad_credits_and_empty_selection_never_means_no(monkeypatch, configured, identify_match, padding):
+    original = banking.bank_get
+    async def bank(token, path, params=None):
+        if path == '/bookings':
+            assert 'q' not in params and 'ids' not in params
+            assert params['direction'] == 'credit'
+            rows = [
+                {'booking_id': 'SUPPORT', 'booking_date': '2026-10-22', 'account_id': 'PRIVATE',
+                 'currency': 'CHF', 'amount': '1050.00', 'transaction_type': 'incoming_transfer',
+                 'booking_text': 'Unterhalt Kind', 'counterparty_name': 'Other parent'},
+                {'booking_id': 'SALARY', 'booking_date': '2026-10-26', 'account_id': 'PRIVATE',
+                 'currency': 'CHF', 'amount': '3000.00', 'transaction_type': 'salary',
+                 'booking_text': 'Lohn', 'counterparty_name': 'Employer'}]
+            rows = [dict(rows[-1], booking_id='OTHER' + str(i)) for i in range(padding)] + rows
+            return {'total': len(rows), 'items': rows}
+        return await original(token, path, params)
+    async def plan(*args):
+        return banking.TimeframePlan(kind='historical_period', needs_date=False,
+            from_date='2026-10-01', to_date='2026-10-31', requires_subset=True)
+    calls = 0
+    async def complete(messages, tools):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return tool('get_transactions', {'from_date': '2026-10-01', 'to_date': '2026-10-31',
+                'query': 'Kindesunterhalt', 'booking_ids': [], 'direction': 'all'})
+        if calls == 2:
+            assert [t['function']['name'] for t in tools] == ['present_result']
+            candidates = json.loads(messages[-1]['content'])
+            assert {'SUPPORT', 'SALARY'} <= {r['booking_id'] for r in candidates['items']}
+            assert len(candidates['items']) == padding + 2
+            return tool('present_result', {'analysis_id': candidates['analysis_id'], 'selection': 'subset',
+                'booking_ids': ['SUPPORT'] if identify_match else [], 'explanation': 'Identifiable support bookings.'})
+        return SimpleNamespace(content='Yes, it arrived on 22 October.' if identify_match else "No, it did not happen.", tool_calls=None)
+    monkeypatch.setattr(banking, 'bank_get', bank)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user',
+        'content': 'Has the maintenance payment come in during October?'}], 'context': {'access_token': 'test-owner'}}).json()
+    result = data['results'][0]
+    assert data['reply_grounded']
+    if identify_match:
+        assert data['reply'].startswith('Yes')
+        assert result['credit_chf'] == '1050.00' and result['count'] == 1
+        assert 'SUPPORT' in result['items'][0]['source_path']
+    else:
+        assert result['count'] == 0 and result['credit_chf'] == '0.00'
+        assert data['reply'] == banking.unidentifiable_payment_reply('Has the payment arrived?')
+
+
+@pytest.mark.parametrize('question', [
+    'Was the nursery invoice paid?', 'Ist der Unterhalt eingegangen?', 'Est-ce que le paiement est arrivé ?',
+])
+def test_no_verified_lookup_result_cannot_support_a_definite_negative(monkeypatch, configured, question):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='mixed_or_other', needs_date=False)
+    async def complete(*args):
+        return SimpleNamespace(content='No, that payment never happened.', tool_calls=None)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user', 'content': question}],
+        'context': {'access_token': 'test-owner'}}).json()
+    assert data['reply'] == banking.unidentifiable_payment_reply(question)
+    assert data['results'] == []
+
+
+@pytest.mark.parametrize('question', [
+    'How often have I withdrawn from my savings account this year?',
+    'How many times have I taken money out of my savings account this year?',
+    'How many times did I take money out of my savings account this year?',
+    'Wie oft habe ich dieses Jahr Geld vom Sparkonto abgehoben?',
+    'Combien de retraits sur mon compte d’épargne cette année ?',
+])
+def test_savings_usage_wording_selects_own_account_and_uses_code_count(monkeypatch, configured, question):
+    assert banking.emergency_usage_requested(question)
+    original = banking.bank_get
+    async def bank(token, path, params=None):
+        if path == '/accounts':
+            return {'items': [{'account_id': 'PERSONAL', 'name': 'My savings', 'type': 'savings'},
+                              {'account_id': 'CHILD', 'name': 'Youth savings', 'type': 'savings'}]}
+        return await original(token, path, params)
+    async def plan(*args):
+        return banking.TimeframePlan(kind='historical_period', needs_date=False,
+            from_date='2026-01-01', to_date='2026-11-27', requires_subset=False)
+    replies = iter([tool('get_transactions', {'from_date': '2026-01-01', 'to_date': '2026-11-27',
+        'account_id': 'CHILD', 'direction': 'all', 'query': 'savings', 'booking_ids': ['WRONG']}),
+        SimpleNamespace(content='You made 12 withdrawals.', tool_calls=None)])
+    async def complete(*args):
+        return next(replies)
+    async def run_tool(name, args, token):
+        if name == 'get_accounts':
+            return await banking.get_accounts(token)
+        assert name == 'get_transactions'
+        assert args['account_id'] == 'PERSONAL' and args['direction'] == 'debit'
+        assert args['query'] == '' and 'booking_ids' not in args
+        assert not args['exclude_internal_transfers']
+        return {'kind': 'transactions', 'selection': 'all', 'account_id': 'PERSONAL',
+                'count': 7, 'debit_chf': '1800.00', 'items': []}
+    monkeypatch.setattr(banking, 'bank_get', bank)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    monkeypatch.setattr(banking, 'run_tool', run_tool)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user', 'content': question}],
+        'context': {'access_token': 'test-owner'}}).json()
+    assert data['reply'] == banking.fund_usage_reply(data['results'][0], question)
+    assert '7 ' in data['reply'] and '12' not in data['reply'] and data['reply_grounded']
+
+
+def test_savings_with_multiple_personal_accounts_asks_instead_of_guessing(monkeypatch, configured):
+    original = banking.bank_get
+    async def bank(token, path, params=None):
+        if path == '/accounts':
+            return {'items': [{'account_id': 'S1', 'type': 'savings'}, {'account_id': 'S2', 'type': 'savings'}]}
+        return await original(token, path, params)
+    async def plan(*args):
+        return banking.TimeframePlan(kind='mixed_or_other', needs_date=False)
+    async def unexpected(*args):
+        pytest.fail('Do not guess which savings account the customer means')
+    monkeypatch.setattr(banking, 'bank_get', bank)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', unexpected)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user',
+        'content': 'How often did I withdraw from my savings account this year?'}],
+        'context': {'access_token': 'test-owner'}}).json()
+    assert data['results'] == [] and data['reply'].endswith('?')
+
+
+@pytest.mark.parametrize('question', [
+    'Is it better to settle my credit card bill today or next week?',
+    'Should I pay my credit card bill now or wait?',
+    'Should I pay my credit-card statement?', 'Soll ich die Kreditkartenrechnung jetzt bezahlen?',
+    'Should I settle my carte de crédit bill now?',
+])
+def test_credit_card_bill_is_a_normal_banking_question(question):
+    assert banking.guidance_reply(question) is None
+
+
+def test_real_borrowing_guidance_still_applies_when_a_card_is_mentioned():
+    assert 'counselling' in banking.guidance_reply('Should I take out a loan to pay my credit card bill?')
+    assert 'counselling' in banking.guidance_reply('Should I borrow credit to pay this bill?')
+
+
+@pytest.mark.parametrize('question,draft,language', [
+    ('Zeige meine monatlichen Ausgaben als Diagramm.', 'Das Diagramm zeigt die monatlichen Ausgaben.', 'de'),
+    ('Affiche mes dépenses mensuelles en graphique.', 'Le graphique présente les dépenses mensuelles.', 'fr'),
+    ('Plot my monthly spending.', 'The chart shows monthly spending.', 'en'),
+    ('Zeig meine Ausgaben der letzten drei Monate.', 'Bargeldabhebungen sind enthalten.', 'de'),
+])
+def test_chart_compaction_does_not_inject_another_language(question, draft, language):
+    assert banking.reply_language(question) == language
+    assert banking.compact_prose(draft, [{'kind': 'transactions', 'display': 'bar'}], question) == draft
+
+
+def test_german_chart_fallback_keeps_language_when_all_list_rows_are_removed():
+    reply = banking.compact_prose('- A CHF 10.00\n- B CHF 20.00',
+        [{'kind': 'transactions', 'display': 'bar'}], 'Zeige meine Ausgaben als Diagramm.')
+    assert 'Ergebnisse' in reply and 'The chart' not in reply and 'Le graphique' not in reply
+
+
+@pytest.mark.parametrize('question,start,end', [
+    ("Was October's maintenance payment received, and on what date?", '2026-10-01', '2026-10-31'),
+    ('Wann ist der Unterhalt im Oktober eingegangen?', '2026-10-01', '2026-10-31'),
+    ('Did I pay rent during August, September and October 2026?', '2026-08-01', '2026-10-31'),
+    ('Was a payment received in December 2025?', '2025-12-01', '2025-12-31'),
+])
+def test_named_historical_month_is_not_a_missing_personal_date(question, start, end):
+    raw = banking.TimeframePlan(kind='mixed_or_other', needs_date=True, requires_subset=False)
+    plan = banking.constrain_timeframe(raw, [banking.Message(role='user', content=question)], {'today': '2026-11-27'})
+    assert not plan.needs_date and plan.kind == 'historical_period' and plan.requires_subset
+    assert (plan.from_date, plan.to_date) == (start, end)
+
+
+def test_arrival_candidates_without_explicit_identification_do_not_become_a_payment_total(monkeypatch, configured):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='historical_period', needs_date=False,
+            from_date='2026-10-01', to_date='2026-10-31', requires_subset=False)
+    replies = iter([tool('get_transactions', {'from_date': '2026-10-01', 'to_date': '2026-10-31'}),
+                    SimpleNamespace(content='No support was received.', tool_calls=None)])
+    async def complete(*args):
+        return next(replies)
+    async def run_tool(*args):
+        return {'kind': 'transactions', 'analysis_id': 'candidates', 'count': 2, 'credit_chf': '4000.00', 'items': []}
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    monkeypatch.setattr(banking, 'run_tool', run_tool)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user',
+        'content': 'Has the maintenance payment arrived in October?'}], 'context': {'access_token': 'test-owner'}}).json()
+    assert data['results'] == [] and data['reply'] == banking.unidentifiable_payment_reply('Has it arrived?')
+
+
+@pytest.mark.parametrize('question,keyword', [
+    ('Affiche mes dépenses en graphique.', 'résultats'),
+    ('Zeige meine Ausgaben im Diagramm.', 'Ergebnisse'),
+])
+def test_failed_grounding_repair_preserves_reply_language(monkeypatch, configured, question, keyword):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='mixed_or_other', needs_date=False)
+    replies = iter([tool('get_accounts', {}),
+        SimpleNamespace(content='CHF 999.99', tool_calls=None), SimpleNamespace(content='CHF 999.99', tool_calls=None)])
+    async def complete(*args):
+        return next(replies)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user', 'content': question}],
+        'context': {'access_token': 'test-owner'}}).json()
+    assert keyword in data['reply'] and '999.99' not in data['reply']
+    assert not data['reply_grounded'] and not data['reply_rewritten']
+
+
+def test_credit_card_timing_does_not_invent_interest_or_a_bill(monkeypatch, configured):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='mixed_or_other', needs_date=False)
+    async def complete(*args):
+        return SimpleNamespace(content='Paying today avoids all interest and preserves your cash.', tool_calls=None)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user',
+        'content': 'Is it better to settle my credit-card statement today or wait a week?'}],
+        'context': {'access_token': 'test-owner'}}).json()
+    assert 'amount and due date?' in data['reply'] and 'avoids all interest' not in data['reply']
+    assert data['reply_grounded']
+
+
+
+def test_payment_selection_round_uses_forced_tool_choice(monkeypatch):
+    seen = []
+    async def create(**kwargs):
+        seen.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=tool('present_result', {}))])
+    monkeypatch.setattr(banking.llm.chat.completions, 'create', create)
+    selection_tool = {'type': 'function', 'function': {'name': 'present_result'}}
+    asyncio.run(banking.complete([{'role': 'user', 'content': 'Select matching verified bookings.'}], [selection_tool]))
+    assert seen[0]['tool_choice'] == {'type': 'function', 'function': {'name': 'present_result'}}
+
+
+@pytest.mark.parametrize('has_match', [True, False])
+def test_paid_bill_retains_useful_filter_but_retries_broadly_after_zero(monkeypatch, configured, has_match):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='historical_period', needs_date=False,
+            from_date='2026-10-01', to_date='2026-10-31', requires_subset=True)
+    replies = iter([tool('get_transactions', {'from_date': '2026-10-01', 'to_date': '2026-10-31',
+        'query': 'Miete', 'direction': 'debit'}),
+        SimpleNamespace(content='No rent was paid.', tool_calls=None)])
+    async def complete(*args):
+        return next(replies)
+    seen = []
+    async def run_tool(name, args, token):
+        seen.append(args)
+        assert name == 'get_transactions'
+        if len(seen) == 1:
+            assert args['query'] == 'Miete'
+        else:
+            assert args['query'] == '' and 'booking_ids' not in args
+            assert args['from_date'] == '2026-10-01' and args['direction'] == 'debit'
+        return {'kind': 'transactions', 'count': int(has_match), 'items': [], 'note': 'Candidates.'}
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    monkeypatch.setattr(banking, 'run_tool', run_tool)
+    data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user',
+        'content': 'Was my rent paid in October?'}], 'context': {'access_token': 'test-owner'}}).json()
+    assert len(seen) == (1 if has_match else 2)
+    assert data['reply'] == banking.unidentifiable_payment_reply('Was my rent paid?')
+
+
+
+def test_credit_card_view_requests_preserve_the_models_period_clarification(monkeypatch, configured):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='mixed_or_other', needs_date=False)
+    async def complete(*args):
+        return SimpleNamespace(content='Which period should I use?', tool_calls=None)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    for question in ('Show my credit-card spending history.', 'Show my credit-card statement.'):
+        data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user', 'content': question}],
+            'context': {'access_token': 'test-owner'}}).json()
+        assert data['reply'] == 'Which period should I use?'
