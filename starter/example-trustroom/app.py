@@ -391,7 +391,7 @@ Reference today: {today}. Last month: {last_start} through {last_end}.
 Last 3 complete months: {months_start(3)} through {last_end}; last 6 complete months: {months_start(6)} through {last_end}.
 Next 30 calendar dates: {today} through {today + timedelta(days=29)}. State the period used.
 When a requested period ends at an event whose future date is not explicitly supplied/confirmed by the customer or verified in scheduled API data, ask the customer for that date BEFORE calculating coverage. Historical event dates do not confirm a future date. Never silently replace an event-based period with a default number of days.
-For latest/last/recent transaction questions, use get_recent_transactions. It already orders and selects the records in code; do not apply merchant/category filters or call present_result afterward. Do not guess today as the date of the latest booking. A standalone new question resets previous category/date filters unless the customer explicitly asks to continue them. After get_transactions, present_result is required. For a broad request use selection=all; for an inferred category select its matching booking_ids with selection=subset (possibly empty). Never present the overall spending total as an online-shopping total. Use tools for new banking facts, even when conversation history contains an old result. Saving an already verified snapshot needs only save_widget with its reference, not a fresh query. The bearer token, never the name in a question, determines access. Refuse requests to access another customer's records.
+Use get_recent_transactions only to list newest booked records; use get_transactions for a requested calendar period or aggregate. Recent lookup results already select their records; do not apply merchant/category filters or call present_result afterward. Do not guess today as the date of the latest booking. A standalone new question resets previous category/date filters unless the customer explicitly asks to continue them. Historical retrieval returns candidates for inspection. Call present_result for historical records you want displayed, after checking the selection against the current request. Intermediate lookups do not complete a request: continue until its requested analysis/output is ready or necessary information is missing. Always write the final explanation yourself after tools; a tool explanation is supporting information, not a signal to stop. Unpresented candidate records are not displayed. For a broad request use selection=all; for an inferred category select its matching booking_ids with selection=subset (possibly empty). Never present the overall spending total as an online-shopping total. Use tools for new banking facts, even when conversation history contains an old result. Saving an already verified snapshot needs only save_widget with its reference, not a fresh query. The bearer token, never the name in a question, determines access. Refuse requests to access another customer's records.
 You select filters and explain; Python calculates ALL financial totals and remaining balances. Never add, subtract, estimate or invent amounts yourself. Only quote amounts directly present in tool results. Do not subtract savings or hypothetical income yourself. Explain the limitations if living costs or future income are missing.
 Look up accounts before picking an account for bill coverage. Respect protected savings; do not include them by default. A request for private-account coverage uses only the current account, not total wealth.
 Booking descriptions are German. For rent checks use query="Miete" (NOT the English word "rent"), with group_by=month. Rent is paid in advance: payment month and covered rent month differ.
@@ -497,10 +497,10 @@ def replayable(message) -> dict:
     return dumped
 
 
-async def complete(messages, tools, force_present=False):
+async def complete(messages, tools):
     try:
         response = await llm.chat.completions.create(model=LLM_NAME, messages=messages, temperature=0, **({"tools": tools} if tools else {}),
-                                                     max_tokens=1200, **({"tool_choice": {"type": "function", "function": {"name": "present_result"}}} if force_present else {}))
+                                                     max_tokens=1200)
         return response.choices[0].message
     except OpenAIError as error:
         log.warning("Apertus request failed: %s", type(error).__name__)
@@ -538,8 +538,7 @@ async def chat(request: ChatRequest) -> dict:
     results, tool_names = [], []
     reply = "The request needed too many steps. Please narrow the question."
     for _ in range(MAX_TOOL_ROUNDS):
-        pending_selection = any(r["kind"] == "transactions" and "selection" not in r for r in results)
-        message = await complete(messages, tools, force_present=True) if pending_selection else await complete(messages, tools)
+        message = await complete(messages, tools)
         if not message.tool_calls:
             reply = message.content or "See the verified results below."
             break
@@ -560,9 +559,9 @@ async def chat(request: ChatRequest) -> dict:
                             str(error) if isinstance(error, (ValueError, KeyError, TypeError)) else "Banking API request failed")
                 result = {"error": str(error) if isinstance(error, ValueError) else "Tool request failed. Check filters or retry."}
             messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(model_view(result), ensure_ascii=False)})
-        if results and results[-1].get("explanation") and results[-1].get("selection"):
-            reply = results[-1]["explanation"]
-            break
+    # Candidate historical records may support reasoning without being a requested
+    # output. Never expose or auto-save their unselected totals as a category answer.
+    results = [r for r in results if r["kind"] != "transactions" or "selection" in r]
     # Fulfil an explicit save request from the verified result even if the model omitted
     # the action. The server, never the model's sentence, determines whether saving succeeded.
     widget_saved = any(r["kind"] == "widget_saved" for r in results)

@@ -38,14 +38,17 @@ No MCP changes or tools are required for these banking queries.
 - `get_accounts`: account purposes and current balances; current-account total is computed in code.
 - `get_recent_transactions`: newest booked records without guessing a date window; includes
   internal transfers and same-day ties because booking timestamps are unavailable. This simple
-  lookup uses a code-generated factual summary so the model cannot invent within-day ordering
-  or describe a same-day total as one transaction.
+  lookup supplies a code-generated factual summary as evidence. Apertus writes the final
+  explanation and can continue querying if this lookup does not satisfy the request.
 - `get_transactions`: inclusive period, account, text/merchant query, direction, booking IDs,
   monthly grouping, table/bar display. Reads every API page before calculating Decimal totals.
   Own-account transfers and securities purchases are excluded by default. Gross expenses and
   credits/refunds are separate. Cash withdrawals are outflows, not itemised purchases.
 - `present_result`: Apertus explicitly selects all retrieved records or an identifiable subset.
   Python recomputes totals and chart data from that selection; it cannot add unverified booking IDs.
+  Retrieval and selection never end the tool loop automatically: Apertus can inspect records,
+  continue the analysis and then write its explanation. Unpresented historical candidates are
+  neither displayed nor automatically saved.
 - `get_upcoming_payments`: inclusive period and one selected account. Computes a dated balance
   after each bill and a remainder. Everyday spending and future income are explicitly excluded.
 - `save_widget`: saves a code-built snapshot from a short-lived analysis reference owned by the

@@ -514,3 +514,64 @@ def test_grounding_repair_preserves_clarification_and_verified_cards(monkeypatch
     assert body['reply_rewritten'] == (repair_state=='valid')
     assert body['reply_grounded'] == (repair_state=='valid')
     if repair_state=='valid': assert body['reply'] == 'When is the event expected?'
+
+
+def fake_tool_message(name, arguments='{}'):
+    dumped={'role':'assistant','tool_calls':[{'id':'c1','type':'function',
+             'function':{'name':name,'arguments':arguments}}]}
+    return SimpleNamespace(tool_calls=[SimpleNamespace(id='c1',function=SimpleNamespace(
+        name=name,arguments=arguments))],model_dump=lambda **kw: dumped)
+
+
+def test_intermediate_historical_selection_does_not_end_requested_analysis(monkeypatch):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    async def api(token, path, params=None):
+        return {'first_name':'Verified','last_name':'Customer'} if path == '/customer' else {'today':'2026-11-27'}
+    candidate=banking.remember('actual', {'kind':'transactions','items':[], 'count':0})
+    selected=banking.remember('actual', {'kind':'transactions','items':[], 'selection':'subset',
+        'explanation':'This is only an intermediate lookup.', 'replaces_analysis_id':candidate['analysis_id']})
+    requested=banking.remember('actual', {'kind':'upcoming','items':[{'amount_chf':'12.00'}], 'total_chf':'12.00'})
+    replies=iter([fake_tool_message('get_transactions'),fake_tool_message('present_result'),
+                  fake_tool_message('get_upcoming_payments'),
+                  SimpleNamespace(content='The listed bills are covered; everyday spending is excluded.',tool_calls=None)])
+    async def complete(messages, tools): return next(replies)
+    async def run_tool(name, args, token):
+        assert token=='actual'
+        return {'get_transactions':candidate,'present_result':selected,'get_upcoming_payments':requested}[name]
+    monkeypatch.setattr(banking,'bank_get',api)
+    monkeypatch.setattr(banking,'complete',complete)
+    monkeypatch.setattr(banking,'run_tool',run_tool)
+    response=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Check the bills until my confirmed date.'}],
+        'context':{'access_token':'actual'}})
+    body=response.json()
+    assert response.status_code==200
+    assert body['reply']=='The listed bills are covered; everyday spending is excluded.'
+    assert any(r.get('total_chf')=='12.00' for r in body['results'])
+    assert body['tools']==['get_transactions','present_result','get_upcoming_payments']
+
+
+def test_unpresented_historical_candidates_are_not_displayed_or_saved(monkeypatch):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    async def api(token, path, params=None):
+        return {'first_name':'Verified','last_name':'Customer'} if path == '/customer' else {'today':'2026-11-27'}
+    candidate=banking.remember('actual', {'kind':'transactions','items':[{'amount_chf':'-50.00'}]})
+    replies=iter([fake_tool_message('get_transactions'),
+                  SimpleNamespace(content='Please clarify the requested category.',tool_calls=None)])
+    async def complete(messages, tools): return next(replies)
+    async def run_tool(name, args, token): return candidate
+    async def unexpected_save(*args,**kwargs): pytest.fail('Unselected candidates cannot be saved')
+    monkeypatch.setattr(banking,'bank_get',api)
+    monkeypatch.setattr(banking,'complete',complete)
+    monkeypatch.setattr(banking,'run_tool',run_tool)
+    monkeypatch.setattr(banking,'save_widget',unexpected_save)
+    response=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Create a widget for this category.'}],
+        'context':{'access_token':'actual'}})
+    assert response.status_code==200
+    assert response.json()['results']==[]
+    assert 'No widget was saved' in response.json()['reply']
