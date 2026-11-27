@@ -1,0 +1,8 @@
+{
+  "reference_date": "2026-11-27",
+  "written_before_tests": true,
+  "A1": {"from": "2026-10-01", "to": "2026-10-31", "identifiable_online_debit_chf": "0.00", "channel_is_inferred": true},
+  "A2": {"from": "2026-08-01", "to": "2026-10-31", "debit_chf": "4920.00", "booking_ids": ["BK-01659", "BK-01718", "BK-01789"]},
+  "A3": {"from": "2026-05-01", "to": "2026-10-31", "monthly_gross_debit_chf": ["4152.76", "3994.05", "4662.39", "4793.17", "4568.97", "4636.02"]},
+  "A4": {"from": "2026-11-27", "to": "2026-12-26", "count": 8, "current_balance_chf": "3075.16", "total_chf": "2950.20", "remaining_chf": "124.96", "source_ids": ["SO-RENT", "PAY-0244", "PAY-0245", "PAY-0247", "PAY-0249", "PAY-0251", "SO-STEUER", "PAY-0253"]}
+}

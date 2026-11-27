@@ -1,124 +1,91 @@
 <!doctype html>
-<!--
-  Example TrustRoom UI. The e-banking loads this page in an iframe (TRUSTROOM_URL) and talks to it
-  via postMessage (docs/trustroom-panel-context.md). Questions go to our own backend (app.py, POST
-  /api/chat), which calls Apertus with tools. Plain HTML and JS, no build step.
--->
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <title>Example TrustRoom</title>
-  <style>
-    body { margin: 0; padding: 16px; font: 14px/1.4 system-ui, sans-serif; color: #0b1e2a; background: #fff; }
-    h1 { font-size: 18px; margin: 0 0 4px; }
-    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #2e6b66; margin: 16px 0 6px; }
-    button { margin: 0 6px 6px 0; padding: 6px 10px; border: 1px solid #2e6b66; border-radius: 6px; background: #fff; color: #2e6b66; cursor: pointer; }
-    button:hover { background: #2e6b66; color: #fff; }
-    input { width: 100%; box-sizing: border-box; padding: 8px; margin-bottom: 6px; font: inherit; border: 1px solid #ccc; border-radius: 6px; }
-    pre { margin: 0; padding: 8px; background: #f0f0f0; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
-    #where { color: #666; margin-bottom: 12px; }
-    #chat { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
-    .msg { padding: 8px 10px; border-radius: 8px; max-width: 85%; white-space: pre-wrap; }
-    .user { align-self: flex-end; background: #2e6b66; color: #fff; }
-    .assistant { align-self: flex-start; background: #f0f0f0; }
-    .error { align-self: flex-start; background: #fdecea; color: #a12622; }
-    #log { max-height: 200px; overflow: auto; }
-    .in { color: #2e6b66; } .out { color: #8a4b00; }
-  </style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TrustRoom</title>
+<style>
+body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;background:white}h1{font-size:20px;margin:0}#where,.muted{color:#5d6a70;font-size:12px}#chat{display:flex;flex-direction:column;gap:12px;margin:18px 0}.msg{padding:10px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}.user{align-self:flex-end;background:#2e6b66;color:white;max-width:85%}.assistant,.result{background:#f0f4f3;align-self:stretch}.error{background:#fdecea;color:#a12622}input,button{font:inherit}input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #8ba6a3;border-radius:8px}button{cursor:pointer;border:1px solid #b7cac7;border-radius:5px;background:white;color:#22534f;padding:5px 9px}button:hover{background:#e2eeeb}.result{border:1px solid #d6e1df;border-radius:8px;padding:12px;overflow:auto}.result h2{font-size:15px;margin:0 0 5px}.result p{margin:5px 0}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:6px;border-bottom:1px solid #d6e1df;vertical-align:top}.num{text-align:right;white-space:nowrap}.bars{display:grid;gap:8px;margin:10px 0}.barrow{display:grid;grid-template-columns:65px 1fr 95px;gap:8px;align-items:center;text-align:left;border:0;background:transparent;padding:0}.bar{background:#2e6b66;height:20px;min-width:2px;border-radius:3px}.notice{border-left:3px solid #b38124;padding-left:8px;font-size:12px}.examples{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}details{margin-top:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}
+</style>
 </head>
 <body>
-  <h1>Example TrustRoom</h1>
-  <div id="where">Waiting for the e-banking…</div>
-
-  <div id="chat"></div>
-  <form id="ask">
-    <input id="question" placeholder="Ask something, e.g. “How much money do I have?”" autocomplete="off">
-  </form>
-
-  <details>
-    <summary>Protocol debugging</summary>
-    <h2>Send to the e-banking</h2>
-    <button id="request-context">request-context</button>
-    <button id="close">close</button>
-    <input id="path" value="/movements?account=ACC-PRIV&from=2026-10-01&to=2026-10-31&q=migros">
-    <button id="navigate">navigate</button>
-    <h2>Context</h2>
-    <pre id="context">–</pre>
-    <h2>Message log</h2>
-    <pre id="log"></pre>
-  </details>
-
-  <script>
-    const $ = (id) => document.getElementById(id);
-
-    // --- 1. Talking to the e-banking (postMessage protocol) ------------------------------
-
-    // The e-banking that embeds us. Only talk to (and listen to) that origin.
-    const host = new URL(document.referrer || location.href).origin;
-    let context = null;  // where the customer is right now; updated on every page change
-
-    function send(type, payload = {}) {
-      parent.postMessage({ protocol: "trustroom", version: 1, type, payload }, host);
-      log("▶", type, payload);
-    }
-
-    window.addEventListener("message", (event) => {
-      if (event.origin !== host || event.data?.protocol !== "trustroom") return;
-      const { type, payload } = event.data;
-      log("◀", type, payload);
-      if (type === "context") {
-        context = payload;
-        $("context").textContent = JSON.stringify(context, null, 2);
-        const account = context.account ? `, account ${context.account.name}` : "";
-        $("where").textContent = `You are on “${context.page.title}”${account}.`;
-      }
-    });
-
-    function log(arrow, type, payload) {
-      const line = document.createElement("span");
-      line.className = arrow === "◀" ? "in" : "out";
-      line.textContent = `${arrow} ${type} ${JSON.stringify(payload)}\n`;
-      $("log").prepend(line);
-    }
-
-    // Handshake: tell the e-banking we are listening; it answers with the context.
-    send("ready");
-
-    // --- 2. Chatting (our backend calls Apertus) -----------------------------------------
-
-    const messages = [];  // the conversation, sent in full with every question
-
-    $("ask").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const question = $("question").value.trim();
-      if (!question || !context) return;
-      $("question").value = "";
-      messages.push({ role: "user", content: question });
-      show("user", question);
-
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages, context }),
-      });
-      const body = await response.json();
-      if (!response.ok) return show("error", body.detail ?? response.statusText);
-      messages.push({ role: "assistant", content: body.reply });
-      show("assistant", body.reply);
-    });
-
-    function show(role, text) {
-      const bubble = document.createElement("div");
-      bubble.className = `msg ${role}`;
-      bubble.textContent = text;  // textContent, never innerHTML: the reply is untrusted text
-      $("chat").append(bubble);
-    }
-
-    // --- Debug buttons ---------------------------------------------------------------------
-
-    $("request-context").onclick = () => send("request-context");
-    $("close").onclick = () => send("close");
-    $("navigate").onclick = () => send("navigate", { path: $("path").value });
-  </script>
+<h1>TrustRoom</h1><div id="where">Connecting to your banking session…</div>
+<div class="examples"><button data-question="Which bills are due in the next 30 days from my private account?">Upcoming bills</button><button data-question="Did I pay my rent in each of the last 3 complete months?">Rent check</button><button data-question="Show my monthly spending over the last 6 complete months as a chart.">Spending chart</button></div>
+<div id="chat" aria-live="polite"></div>
+<form id="ask"><input id="question" aria-label="Your financial question" placeholder="Ask about your finances…" autocomplete="off" disabled></form>
+<div id="status" class="muted"></div>
+<details><summary>Session details</summary><pre id="context"></pre></details>
+<script>
+const $=id=>document.getElementById(id);
+const host=new URL(document.referrer||location.href).origin;
+let context=null,pending=false,lastAnalysisId=null;
+const messages=[];
+function send(type,payload={}){parent.postMessage({protocol:"trustroom",version:1,type,payload},host)}
+window.addEventListener("message",event=>{
+ if(event.origin!==host||event.source!==parent||event.data?.protocol!=="trustroom")return;
+ if(event.data.type!=="context")return;
+ const next=event.data.payload;
+ if(context?.access_token!==next.access_token){messages.length=0;lastAnalysisId=null;$("chat").replaceChildren()}
+ context=next;
+ $("where").textContent=`${context.customer?.first_name||"Your"}’s workspace · banking date ${context.today}`;
+ const {access_token,...safe}=context;$("context").textContent=JSON.stringify(safe,null,2);
+ $("question").disabled=!access_token||pending;
+});
+send("ready");setTimeout(()=>{if(!context)send("request-context")},500);
+function node(tag,text,parent,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;if(parent)parent.append(n);return n}
+function show(role,text){return node("div",text,$("chat"),`msg ${role}`)}
+const chf=value=>new Intl.NumberFormat("en-CH",{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value));
+function source(parent,path,label="Show source"){
+ if(!path||!/^\/(movements|payments|standing-orders|accounts|dashboard|loans|cards)(?:[/?]|$)/.test(path))return;
+ const b=node("button",label,parent);b.type="button";b.onclick=()=>send("navigate",{path});
+}
+function table(parent,headers,rows){
+ const t=node("table",undefined,parent),head=node("tr",undefined,node("thead",undefined,t));
+ for(const h of headers)node("th",h,head);
+ const body=node("tbody",undefined,t);
+ for(const cells of rows){const tr=node("tr",undefined,body);for(const cell of cells){const td=node("td",undefined,tr);if(cell instanceof Node)td.append(cell);else td.textContent=String(cell??"")}}
+ return t;
+}
+function render(result){
+ const card=node("section",undefined,$("chat"),"result");node("h2",result.title,card);
+ if(result.from_date)node("p",`${result.from_date} to ${result.to_date}${result.account_id?" · "+result.account_id:""}`,card,"muted");
+ if(result.kind==="accounts"){
+  table(card,["Account","Balance CHF"],result.items.map(a=>[`${a.name} (${a.account_id})`,chf(a.current_balance_chf)]));
+ }else if(result.kind==="transactions"){
+  node("p",result.requested_count?`${result.count} booked records`:`${result.count} records · Expenses CHF ${chf(result.debit_chf)} · Credits CHF ${chf(result.credit_chf)}`,card);
+  if(result.display==="bar"){
+   const chart=node("div",undefined,card,"bars");chart.setAttribute("role","img");chart.setAttribute("aria-label","Monthly gross expenses in CHF; select a month to see its bookings.");
+   const maximum=Math.max(1,...result.months.map(m=>Number(m.debit_chf)));
+   for(const m of result.months){const row=node("button",undefined,chart,"barrow");row.type="button";node("span",m.month,row);const track=node("div",undefined,row);const bar=node("div",undefined,track,"bar");bar.style.width=`${Number(m.debit_chf)/maximum*100}%`;node("span",`CHF ${chf(m.debit_chf)}`,row,"num");row.disabled=!m.source_path;row.onclick=()=>send("navigate",{path:m.source_path})}
+  }else if(result.group_by==="month"){
+   table(card,["Month","Expenses CHF","Credits CHF","Source"],result.months.map(m=>{const box=node("span");source(box,m.source_path,`${m.count} records`);return[m.month,chf(m.debit_chf),chf(m.credit_chf),box]}));
+  }
+  const details=result.requested_count?card:node("details",undefined,card);if(!result.requested_count)node("summary","Underlying transactions",details);
+  table(details,["Date","Description","CHF","Source"],result.items.map(r=>{const box=node("span");source(box,r.source_path,r.booking_id);return[r.date,r.description,chf(r.amount_chf),box]}));
+ }else if(result.kind==="upcoming"){
+  node("p",`Balance CHF ${chf(result.current_balance_chf)} · Bills CHF ${chf(result.total_chf)} · Remainder CHF ${chf(result.remaining_chf)}`,card);
+  table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
+ }else if(result.kind==="widget_saved"){
+  node("p","Snapshot saved to your banking dashboard.",card);source(card,result.source_path,"Open dashboard");send("widgets-changed",{dashboard_id:result.dashboard_id});
+ }
+ if(result.note)node("p",result.note,card,"notice");
+}
+async function ask(question){
+ if(pending||!context?.access_token||!question.trim())return;
+ const token=context.access_token;pending=true;$("question").disabled=true;$("question").value="";
+ messages.push({role:"user",content:question});show("user",question);$("status").textContent="Looking up your banking records…";
+ try{
+  const response=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,context,last_analysis_id:lastAnalysisId})});
+  const body=await response.json();if(token!==context?.access_token)return;
+  if(!response.ok)throw new Error(typeof body.detail==="string"?body.detail:"The request failed. Please retry.");
+  lastAnalysisId=body.last_analysis_id||null;
+  messages.push({role:"assistant",content:body.reply});show("assistant",body.reply);
+  for(const result of body.results||[])render(result);
+  $("status").textContent=`${body.model} · ${(body.elapsed_ms/1000).toFixed(2)} s`;
+ }catch(error){if(token===context?.access_token){show("error",error.message);messages.pop();$("status").textContent="Request failed; you can retry."}}
+ finally{pending=false;$("question").disabled=!context?.access_token;$("question").focus()}
+}
+$("ask").onsubmit=e=>{e.preventDefault();ask($("question").value)};
+for(const button of document.querySelectorAll("[data-question]"))button.onclick=()=>ask(button.dataset.question);
+</script>
 </body>
 </html>
