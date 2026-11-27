@@ -36,10 +36,10 @@ send("ready");setTimeout(()=>{if(!context)send("request-context")},500);
 function node(tag,text,parent,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;if(parent)parent.append(n);return n}
 // Model text only enters textContent/text nodes, never an HTML parser.
 function replyInline(parent,text){
- const emphasis=/(\*\*|__)(.+?)\1|(\*|_)([^*_]+?)\3/g;let end=0;
+ const emphasis=/(\*\*|__)(.+?)\1|(\*)([^*]+?)\3|(?<![\p{L}\p{N}_])(_)([^_]+?)\5(?![\p{L}\p{N}_])/gu;let end=0;
  for(const match of text.matchAll(emphasis)){
   parent.append(document.createTextNode(text.slice(end,match.index)));
-  replyInline(node(match[1]?"strong":"em",undefined,parent),match[2]??match[4]);
+  replyInline(node(match[1]?"strong":"em",undefined,parent),match[2]??match[4]??match[6]);
   end=match.index+match[0].length;
  }
  parent.append(document.createTextNode(text.slice(end)));
@@ -83,7 +83,7 @@ function render(result){
  if(result.kind==="accounts"){
   table(card,["Account","Balance CHF"],result.items.map(a=>[`${a.name} (${a.account_id})`,chf(a.current_balance_chf)]));
  }else if(result.kind==="transactions"){
-  node("p",result.requested_count?`${result.count} booked records`:`${result.count} records · Expenses CHF ${chf(result.debit_chf)} · Credits CHF ${chf(result.credit_chf)}`,card);
+  node("p",result.requested_count?`${result.count} booked records${result.same_day_ties_included?" · requested "+result.requested_count+"; cutoff-date ties included":""}`:`${result.count} records · Expenses CHF ${chf(result.debit_chf)} · Credits CHF ${chf(result.credit_chf)}`,card);
   if(result.display==="bar"){
    const chart=node("div",undefined,card,"bars");chart.setAttribute("role","img");chart.setAttribute("aria-label","Monthly gross expenses in CHF; select a month to see its bookings.");
    const maximum=Math.max(1,...result.months.map(m=>Number(m.debit_chf)));
