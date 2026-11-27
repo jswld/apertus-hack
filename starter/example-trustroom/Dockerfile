@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --timeout 60 --retries 10 -r requirements.txt
 
-COPY app.py index.html ./
+COPY app.py index.html documents.py forecast.py forecast.js drafts.py ./
 
 RUN useradd -m appuser
 USER appuser
