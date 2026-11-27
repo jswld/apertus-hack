@@ -5,6 +5,8 @@
 <title>TrustRoom</title>
 <style>
 body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;background:white}h1{font-size:20px;margin:0}#where,.muted{color:#5d6a70;font-size:12px}#chat{display:flex;flex-direction:column;gap:12px;margin:18px 0}.msg{padding:10px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}.user{align-self:flex-end;background:#2e6b66;color:white;max-width:85%}.assistant,.result{background:#f0f4f3;align-self:stretch}.error{background:#fdecea;color:#a12622}input,button{font:inherit}input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #8ba6a3;border-radius:8px}button{cursor:pointer;border:1px solid #b7cac7;border-radius:5px;background:white;color:#22534f;padding:5px 9px}button:hover{background:#e2eeeb}.result{border:1px solid #d6e1df;border-radius:8px;padding:12px;overflow:auto}.result h2{font-size:15px;margin:0 0 5px}.result p{margin:5px 0}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:6px;border-bottom:1px solid #d6e1df;vertical-align:top}.num{text-align:right;white-space:nowrap}.bars{display:grid;gap:8px;margin:10px 0}.barrow{display:grid;grid-template-columns:65px 1fr 95px;gap:8px;align-items:center;text-align:left;border:0;background:transparent;padding:0}.bar{background:#2e6b66;height:20px;min-width:2px;border-radius:3px}.notice{border-left:3px solid #b38124;padding-left:8px;font-size:12px}.examples{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}details{margin-top:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}
+.assistant{white-space:normal}.assistant p,.assistant ul,.assistant ol{margin:0 0 8px}.assistant>:last-child{margin-bottom:0}.assistant ul,.assistant ol{padding-left:24px}
+.receipt{border:1px solid #d6e1df;border-radius:8px;padding:10px 12px;margin:0}.receipt summary{cursor:pointer;font-weight:600}.receipt ol{padding-left:22px}.receipt li{margin:7px 0}.receipt li[data-state="running"]{color:#22534f}.receipt li[data-state="failed"]{color:#a12622}.receipt button{margin:3px 0 0 6px}
 </style>
 </head>
 <body>
@@ -17,14 +19,14 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 <script>
 const $=id=>document.getElementById(id);
 const host=new URL(document.referrer||location.href).origin;
-let context=null,pending=false,lastAnalysisId=null;
+let context=null,pending=false,lastAnalysisId=null,activeRequest=null;
 const messages=[];
 function send(type,payload={}){parent.postMessage({protocol:"trustroom",version:1,type,payload},host)}
 window.addEventListener("message",event=>{
  if(event.origin!==host||event.source!==parent||event.data?.protocol!=="trustroom")return;
  if(event.data.type!=="context")return;
  const next=event.data.payload;
- if(context?.access_token!==next.access_token){messages.length=0;lastAnalysisId=null;$("chat").replaceChildren()}
+ if(context?.access_token!==next.access_token){activeRequest?.abort();messages.length=0;lastAnalysisId=null;$("chat").replaceChildren()}
  context=next;
  $("where").textContent=`${context.customer?.first_name||"Your"}’s workspace · banking date ${context.today}`;
  const {access_token,...safe}=context;$("context").textContent=JSON.stringify(safe,null,2);
@@ -32,7 +34,37 @@ window.addEventListener("message",event=>{
 });
 send("ready");setTimeout(()=>{if(!context)send("request-context")},500);
 function node(tag,text,parent,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;if(parent)parent.append(n);return n}
-function show(role,text){return node("div",text,$("chat"),`msg ${role}`)}
+// Model text only enters textContent/text nodes, never an HTML parser.
+function replyInline(parent,text){
+ const emphasis=/(\*\*|__)(.+?)\1|(\*)([^*]+?)\3|(?<![\p{L}\p{N}_])(_)([^_]+?)\5(?![\p{L}\p{N}_])/gu;let end=0;
+ for(const match of text.matchAll(emphasis)){
+  parent.append(document.createTextNode(text.slice(end,match.index)));
+  replyInline(node(match[1]?"strong":"em",undefined,parent),match[2]??match[4]??match[6]);
+  end=match.index+match[0].length;
+ }
+ parent.append(document.createTextNode(text.slice(end)));
+}
+function renderReply(parent,text){
+ let list=null,paragraph=null;
+ for(const line of String(text).replace(/\r\n?/g,"\n").split("\n")){
+  const item=line.match(/^\s*(?:([-+*])|(\d+)[.)])\s+(.*)$/);
+  if(item){
+   const tag=item[1]?"ul":"ol";
+   if(!list||list.localName!==tag){list=node(tag,undefined,parent);if(item[2])list.start=Number(item[2])}
+   replyInline(node("li",undefined,list),item[3]);paragraph=null;
+  }else{
+   list=null;
+   if(!line.trim()){paragraph=null;continue}
+   if(!paragraph)paragraph=node("p",undefined,parent);else node("br",undefined,paragraph);
+   replyInline(paragraph,line);
+  }
+ }
+}
+function show(role,text){
+ const message=node("div",undefined,$("chat"),`msg ${role}`);
+ if(role==="assistant")renderReply(message,text);else message.textContent=text;
+ return message;
+}
 const chf=value=>new Intl.NumberFormat("en-CH",{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value));
 function source(parent,path,label="Show source"){
  if(!path||!/^\/(movements|payments|standing-orders|accounts|dashboard|loans|cards)(?:[/?]|$)/.test(path))return;
@@ -51,7 +83,7 @@ function render(result){
  if(result.kind==="accounts"){
   table(card,["Account","Balance CHF"],result.items.map(a=>[`${a.name} (${a.account_id})`,chf(a.current_balance_chf)]));
  }else if(result.kind==="transactions"){
-  node("p",result.requested_count?`${result.count} booked records`:`${result.count} records · Expenses CHF ${chf(result.debit_chf)} · Credits CHF ${chf(result.credit_chf)}`,card);
+  node("p",result.requested_count?`${result.count} booked records${result.same_day_ties_included?" · requested "+result.requested_count+"; cutoff-date ties included":""}`:`${result.count} records · Expenses CHF ${chf(result.debit_chf)} · Credits CHF ${chf(result.credit_chf)}`,card);
   if(result.display==="bar"){
    const chart=node("div",undefined,card,"bars");chart.setAttribute("role","img");chart.setAttribute("aria-label","Monthly gross expenses in CHF; select a month to see its bookings.");
    const maximum=Math.max(1,...result.months.map(m=>Number(m.debit_chf)));
@@ -69,20 +101,68 @@ function render(result){
  }
  if(result.note)node("p",result.note,card,"notice");
 }
+function startReceipt(){
+ const box=node("details",undefined,$("chat"),"receipt");box.open=true;
+ const heading=node("summary","Working with your banking records…",box),list=node("ol",undefined,box),rows=new Map();
+ function update(step){
+  let row=rows.get(step.id);if(!row){row=node("li",undefined,list);rows.set(step.id,row)}
+  row.replaceChildren();row.dataset.state=step.status;
+  const state=step.status==="running"?"In progress: ":step.status==="failed"?"Failed: ":"✓ ";
+  node("span",state+step.label+(step.model?" · "+step.model:""),row);
+  for(const link of step.sources||[])source(row,link.path,link.label);
+ }
+ function finish(receipt,failed=false){
+  for(const step of receipt?.steps||[])update(step);
+  if(failed){for(const row of rows.values())if(row.dataset.state==="running"){row.dataset.state="failed";row.firstChild.textContent="Interrupted: "+row.firstChild.textContent.replace(/^In progress: /,"")}}
+  heading.textContent=failed?"Request steps (incomplete)":"What TrustRoom looked at";
+  if(receipt){
+   if(receipt.models?.length)node("p","Models used: "+receipt.models.join(", "),box,"muted");
+   if(receipt.processing){node("p",receipt.processing.notice,box,"muted");node("p",receipt.processing.detail,box,"muted")}
+  }
+  box.open=failed;$("chat").append(box);
+ }
+ return {update,finish};
+}
+async function readChatStream(response,onStep){
+ if(!response.ok){const error=await response.json();throw new Error(typeof error.detail==="string"?error.detail:"The request failed. Please retry.")}
+ if(!response.body)throw new Error("Streaming is unavailable. Please retry.");
+ const reader=response.body.getReader(),decoder=new TextDecoder();let buffer="",final=null;
+ function receive(line){
+  if(!line.trim())return;
+  if(final)throw new Error("Unexpected data after the final response.");
+  const event=JSON.parse(line);
+  if(event.type==="step")onStep(event.step);
+  else if(event.type==="final")final=event.data;
+  else if(event.type==="error"){const error=new Error(event.detail||"The request failed. Please retry.");error.receipt=event.receipt;throw error}
+  else throw new Error("Unrecognised response. Please retry.");
+ }
+ try{
+  while(true){
+   const {value,done}=await reader.read();buffer+=decoder.decode(value,{stream:!done});
+   let end;while((end=buffer.indexOf("\n"))!==-1){receive(buffer.slice(0,end));buffer=buffer.slice(end+1)}
+   if(done){if(buffer.trim())receive(buffer);break}
+  }
+  if(!final)throw new Error("The connection ended before the answer was ready. Please retry.");
+  return final;
+ }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+
 async function ask(question){
  if(pending||!context?.access_token||!question.trim())return;
  const token=context.access_token;pending=true;$("question").disabled=true;$("question").value="";
- messages.push({role:"user",content:question});show("user",question);$("status").textContent="Looking up your banking records…";
+ messages.push({role:"user",content:question});show("user",question);$("status").textContent="Connecting to TrustRoom…";
+ const receipt=startReceipt();activeRequest=new AbortController();
  try{
-  const response=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,context,last_analysis_id:lastAnalysisId})});
-  const body=await response.json();if(token!==context?.access_token)return;
-  if(!response.ok)throw new Error(typeof body.detail==="string"?body.detail:"The request failed. Please retry.");
+  const response=await fetch("/api/chat/stream",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,context,last_analysis_id:lastAnalysisId}),signal:activeRequest.signal});
+  const body=await readChatStream(response,step=>{if(token===context?.access_token){receipt.update(step);$("status").textContent=step.status==="running"?step.label:$("status").textContent}});
+  if(token!==context?.access_token)return;
   lastAnalysisId=body.last_analysis_id||null;
   messages.push({role:"assistant",content:body.reply});show("assistant",body.reply);
   for(const result of body.results||[])render(result);
+  receipt.finish(body.receipt);
   $("status").textContent=`${body.model} · ${(body.elapsed_ms/1000).toFixed(2)} s`;
- }catch(error){if(token===context?.access_token){show("error",error.message);messages.pop();$("status").textContent="Request failed; you can retry."}}
- finally{pending=false;$("question").disabled=!context?.access_token;$("question").focus()}
+ }catch(error){if(token===context?.access_token){show("error",error.message);receipt.finish(error.receipt,true);messages.pop();$("status").textContent="Request failed; you can retry."}}
+ finally{activeRequest=null;pending=false;$("question").disabled=!context?.access_token;$("question").focus()}
 }
 $("ask").onsubmit=e=>{e.preventDefault();ask($("question").value)};
 for(const button of document.querySelectorAll("[data-question]"))button.onclick=()=>ask(button.dataset.question);
