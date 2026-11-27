@@ -17,6 +17,7 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 <form id="ask"><input id="question" aria-label="Your financial question" placeholder="Ask about your finances…" autocomplete="off" disabled></form>
 <div id="status" class="muted"></div>
 <details><summary>Session details</summary><pre id="context"></pre></details>
+<script src="/forecast.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const host=new URL(document.referrer||location.href).origin;
@@ -113,6 +114,66 @@ async function uploadPDF(file){
  finally{activeRequest=null;pending=false;$("attach").disabled=!context?.access_token;$("question").disabled=!context?.access_token;$("pdf").value=""}
 }
 $("attach").onclick=()=>$("pdf").click();$("pdf").onchange=()=>uploadPDF($("pdf").files[0]);
+function offerCalendar(card,result){
+ const open=node("button","Open money calendar",card);open.type="button";
+ // Reuse the resolved customer period. Never infer a payday or supply a fallback date.
+ open.disabled=!result.account_id||!result.to_date;
+ open.onclick=()=>{
+  open.disabled=true;
+  const box=node("div",undefined,card),token=context?.access_token;
+  let state={account_id:result.account_id,end_date:result.to_date,allowance_enabled:true,
+   allowance_chf_per_day:null,threshold_chf:"0",changes:[]};
+  let current=null,message=null,busy=false;
+  const sameSession=()=>token&&token===context?.access_token;
+  const post=async(path,body)=>{
+   const response=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({...body,context:{access_token:token}})});
+   const data=await response.json();
+   if(!response.ok)throw new Error(typeof data.detail==="string"?data.detail:"The calendar could not be updated. Please retry.");
+   return data;
+  };
+  function nextState(action){
+   const next={...state,changes:[...state.changes]};
+   if(action.kind==="reset")next.changes=[];
+   else if(action.kind==="remove_change")next.changes=next.changes.filter(c=>c.id!==action.id);
+   else if(action.kind==="settings")Object.assign(next,{allowance_enabled:action.allowance_enabled,
+    allowance_chf_per_day:action.allowance_chf_per_day,threshold_chf:action.threshold_chf});
+   else if(action.kind==="move_bill"){
+    next.changes=next.changes.filter(c=>!(c.kind==="move_bill"&&c.source_id===action.source_id));
+    const bill=current?.bills.find(b=>b.source_id===action.source_id);
+    if(!bill||bill.due_date!==action.new_date)next.changes.push({...action,id:crypto.randomUUID(),origin:"customer_ui"});
+   }else next.changes.push({...action,id:crypto.randomUUID(),origin:"customer_ui"});
+   return next;
+  }
+  function draw(){
+   if(!sameSession())return;
+   if(current){renderForecast(box,current,{busy,message,
+    onSource:path=>{if(/^\/(movements|payments|standing-orders|accounts|loans|cards)(?:[/?]|$)/.test(path))send("navigate",{path})},
+    onChange:action=>load(nextState(action)),onInterpret:interpret});return}
+   box.replaceChildren();
+   node("p",busy?"Loading money calendar…":message?.text,box,busy?"muted":"error").setAttribute("role",busy?"status":"alert");
+   if(!busy){const retry=node("button","Retry calendar",box);retry.type="button";retry.onclick=()=>load(state)}
+  }
+  async function load(candidate){
+   if(busy||!sameSession())return;
+   busy=true;draw();
+   try{const data=await post("/api/forecast",candidate);if(!sameSession())return;
+    current=data;state=candidate;message=null;
+   }catch(error){message={tone:"error",text:error.message}}
+   finally{busy=false;draw()}
+  }
+  async function interpret(text){
+   if(busy||!sameSession())return;
+   busy=true;draw();
+   try{const data=await post("/api/forecast/interpret",{forecast_request:state,text});if(!sameSession())return;
+    if(data.change)state={...state,changes:[...state.changes,data.change]};
+    current=data.forecast;message={tone:"info",text:data.change?"Added to your scenario.":data.clarification};
+   }catch(error){message={tone:"error",text:error.message}}
+   finally{busy=false;draw()}
+  }
+  load(state);
+ };
+}
 function render(result){
  const card=node("section",undefined,$("chat"),"result");node("h2",result.title,card);
  if(result.from_date)node("p",`${result.from_date} to ${result.to_date}${result.account_id?" · "+result.account_id:""}`,card,"muted");
@@ -132,6 +193,7 @@ function render(result){
  }else if(result.kind==="upcoming"){
   node("p",`Balance CHF ${chf(result.current_balance_chf)} · Bills CHF ${chf(result.total_chf)} · Remainder CHF ${chf(result.remaining_chf)}`,card);
   table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");documentLink(box,r.source_path,"Open document");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
+  offerCalendar(card,result);
  }else if(result.kind==="widget_saved"){
   node("p","Snapshot saved to your banking dashboard.",card);source(card,result.source_path,"Open dashboard");send("widgets-changed",{dashboard_id:result.dashboard_id});
  }
