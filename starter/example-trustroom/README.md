@@ -56,8 +56,10 @@ No MCP changes or tools are required for these banking queries.
 
 The interface renders deterministic result cards, source buttons and monthly bar charts;
 financial arithmetic never depends on model-generated calculations. Financial amounts in the
-reply are checked against tool results; unsupported monetary figures are replaced with a neutral
-explanation. Widget saves require an explicit customer request, and the server confirms that the
+reply are checked against tool results. If unsupported monetary figures appear, Apertus gets one
+rewrite attempt without monetary amounts, preserving clarifying questions and limitations. The
+rewritten reply is checked again; an unsafe or failed rewrite retains the neutral fallback and
+verified cards. Widget saves require an explicit customer request, and the server confirms that the
 write succeeded before reporting a save. Exact model interpretation remains an evaluation concern.
 For booked records, `/movements?ids=<booking_id>` is a supported frontend filter with expandable
 booking details. Upcoming items have no booking ID yet, so link to the relevant source list and

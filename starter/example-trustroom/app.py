@@ -499,7 +499,7 @@ def replayable(message) -> dict:
 
 async def complete(messages, tools, force_present=False):
     try:
-        response = await llm.chat.completions.create(model=LLM_NAME, messages=messages, tools=tools, temperature=0,
+        response = await llm.chat.completions.create(model=LLM_NAME, messages=messages, temperature=0, **({"tools": tools} if tools else {}),
                                                      max_tokens=1200, **({"tool_choice": {"type": "function", "function": {"name": "present_result"}}} if force_present else {}))
         return response.choices[0].message
     except OpenAIError as error:
@@ -580,13 +580,27 @@ async def chat(request: ChatRequest) -> dict:
         reply = "The verified results are below. A snapshot widget has been saved to your dashboard."
     elif wants_widget:
         reply = "No widget was saved. Please retrieve the requested data and try again."
-    reply, reply_grounded = grounded_reply(reply, results)
+    draft = reply
+    reply, reply_grounded = grounded_reply(draft, results)
+    reply_rewritten = False
+    if not reply_grounded and results:
+        # Keep Apertus responsible for the explanation and any missing-information
+        # question. One bounded repair avoids discarding those with an unsafe figure.
+        try:
+            repair = await complete([*messages, {"role": "assistant", "content": draft},
+                {"role": "system", "content": "The draft contains financial amounts absent from the verified tool results. Rewrite it briefly WITHOUT monetary amounts or financial calculations; the cards already display the verified figures. Preserve any question needed to clarify missing information, and explain limitations. Do not call tools or claim an action succeeded without a successful tool result."}], [])
+            if not repair.tool_calls and repair.content:
+                repaired, valid = grounded_reply(repair.content, results)
+                if valid:
+                    reply, reply_grounded, reply_rewritten = repaired, True, True
+        except HTTPException:
+            pass  # Retain the safe fallback and verified cards if inference fails.
     elapsed_ms = round((time.perf_counter() - start) * 1000)
     log.info("chat model=%s elapsed_ms=%s tools=%s grounded=%s", LLM_NAME, elapsed_ms, ",".join(tool_names), reply_grounded)
     last_analysis = next((r for r in reversed(results) if r.get("analysis_id")), previous)
     return {"reply": reply, "results": results, "model": LLM_NAME, "elapsed_ms": elapsed_ms, "tools": tool_names,
             "last_analysis_id": last_analysis["analysis_id"] if last_analysis else None,
-            "reply_grounded": reply_grounded}
+            "reply_grounded": reply_grounded, "reply_rewritten": reply_rewritten}
 
 
 @app.get("/")

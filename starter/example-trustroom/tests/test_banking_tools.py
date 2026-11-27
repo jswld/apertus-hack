@@ -473,3 +473,44 @@ def test_new_widget_request_cannot_silently_save_unrelated_previous_analysis(mon
         'last_analysis_id':previous['analysis_id'],'context':{'access_token':'actual'}})
     assert response.status_code == 200
     assert 'No widget was saved' in response.json()['reply']
+
+
+@pytest.mark.parametrize('repair_state', ['valid', 'unsupported', 'unavailable'])
+def test_grounding_repair_preserves_clarification_and_verified_cards(monkeypatch, repair_state):
+    monkeypatch.setattr(banking, 'LLM_NAME', 'apertus-v1-5-70b')
+    monkeypatch.setattr(banking, 'LLM_BASE_URL', 'https://example.invalid')
+    monkeypatch.setattr(banking, 'LLM_API_KEY', 'test-only')
+    async def api(token, path, params=None):
+        assert token == 'actual'
+        if path == '/customer': return {'first_name':'Verified','last_name':'Customer'}
+        if path == '/system/info': return {'today':'2026-11-27'}
+        assert path == '/accounts'
+        return {'items':[{'account_id':'PRIVATE','type':'current','current_balance_chf':'10.00'}]}
+    args='{}'
+    dumped={'role':'assistant','tool_calls':[{'id':'c1','type':'function',
+             'function':{'name':'get_accounts','arguments':args}}]}
+    tool_message=SimpleNamespace(tool_calls=[SimpleNamespace(id='c1',function=SimpleNamespace(
+        name='get_accounts',arguments=args))],model_dump=lambda **kw: dumped)
+    calls=[]
+    async def complete(messages, tools):
+        calls.append((messages,tools))
+        if len(calls)==1: return tool_message
+        if len(calls)==2:
+            return SimpleNamespace(content='When is the event? Your balance is CHF 999.99.',tool_calls=None)
+        assert len(calls)==3 and tools == []
+        assert 'Preserve any question' in messages[-1]['content']
+        if repair_state=='unavailable': raise HTTPException(502,'Inference unavailable')
+        return SimpleNamespace(content=('When is the event expected?' if repair_state=='valid'
+                                        else 'Your balance is CHF 999.99.'),tool_calls=None)
+    monkeypatch.setattr(banking, 'bank_get', api)
+    monkeypatch.setattr(banking, 'complete', complete)
+    response=TestClient(banking.app).post('/api/chat',json={
+        'messages':[{'role':'user','content':'Can my account cover costs until the next event?'}],
+        'context':{'access_token':'actual'}})
+    assert response.status_code == 200
+    body=response.json()
+    assert body['results'][0]['items'][0]['current_balance_chf'] == '10.00'
+    assert '999.99' not in body['reply']
+    assert body['reply_rewritten'] == (repair_state=='valid')
+    assert body['reply_grounded'] == (repair_state=='valid')
+    if repair_state=='valid': assert body['reply'] == 'When is the event expected?'
