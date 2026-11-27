@@ -4,6 +4,8 @@ Apertus selects queries and explains results. Decimal arithmetic, source URLs, c
 and widget payloads are generated here from the authenticated banking API.
 """
 
+import asyncio
+from contextlib import suppress
 import hashlib
 import inspect
 import json
@@ -15,18 +17,20 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_NAME = os.getenv("LLM_NAME", "")
+# The 8B planner trial failed dated-coverage checks; retain the main model by default.
+LLM_PLANNER_NAME = os.getenv("LLM_PLANNER_NAME", LLM_NAME or "apertus-v1-5-70b")
 LLM_TOOL_CALLS = os.getenv("LLM_TOOL_CALLS", "true").lower() != "false"
 BANKING_API_URL = os.getenv("BANKING_API_URL", "http://localhost:8000/api").rstrip("/")
 MAX_TOOL_ROUNDS = 8
@@ -89,7 +93,7 @@ false for broad totals, charts or listings of all matching records. Decide from 
         "required": ["kind", "needs_date", "from_date", "to_date", "question", "requires_subset"],
         "additionalProperties": False}
     try:
-        response = await llm.chat.completions.create(model=LLM_NAME, temperature=0, max_tokens=300,
+        response = await llm.chat.completions.create(model=LLM_PLANNER_NAME, temperature=0, max_tokens=300,
             messages=[{"role":"system","content":prompt}, *[m.model_dump() for m in history]],
             tools=[{"type":"function","function":{"name":"resolve_timeframe","description":"Resolve the requested time horizon, asking for an unspecified event date.","parameters":params}}],
             tool_choice={"type":"function","function":{"name":"resolve_timeframe"}})
@@ -591,15 +595,202 @@ async def complete(messages, tools):
         raise HTTPException(502, "Apertus request failed. Check the configured endpoint/model and backend logs.") from error
 
 
+def processing_notice() -> dict:
+    """Describe configured endpoints, not an unverified privacy guarantee."""
+    local = {"localhost", "127.0.0.1", "::1", "banking-api", "apertus"}
+    bank_host = urlparse(BANKING_API_URL).hostname
+    model_host = urlparse(LLM_BASE_URL).hostname
+    if bank_host in local and model_host in local | {"gateway.keera.ch"}:
+        return {"notice": "Processed inside the bank's environment; no external services.",
+                "detail": ("Demo inference: CSCS via Keera, treated as inside the bank by the challenge rules."
+                           if model_host == "gateway.keera.ch" else "Banking and inference use local configured services.")}
+    return {"notice": "Processed using the configured banking and Apertus services.",
+            "detail": "The configured endpoints have not been verified as inside the bank's environment."}
+
+
+class RequestTrace:
+    """Request-local operational receipt. Never store prompts, tokens or raw tool arguments."""
+    def __init__(self, emit=None):
+        self.steps = []
+        self.emit = emit
+        self.planner_used = False
+
+    async def publish(self, step):
+        if self.emit:
+            await self.emit({"type": "step", "step": dict(step)})
+
+    async def start(self, label, model=None):
+        step = {"id": len(self.steps), "label": label, "status": "running", "sources": []}
+        if model:
+            step["model"] = model
+        self.steps.append(step)
+        await self.publish(step)
+        return step["id"]
+
+    async def finish(self, ident, label=None, sources=None, status="done"):
+        step = self.steps[ident]
+        step["status"] = status
+        if label is not None:
+            step["label"] = label
+        if sources is not None:
+            step["sources"] = sources
+        await self.publish(step)
+
+    async def done(self, label):
+        step = {"id": len(self.steps), "label": label, "status": "done", "sources": []}
+        self.steps.append(step)
+        await self.publish(step)
+
+    async def fail_running(self):
+        for step in self.steps:
+            if step["status"] == "running":
+                await self.finish(step["id"], status="failed")
+
+    def payload(self):
+        return {"steps": [dict(s) for s in self.steps],
+                "models": list(dict.fromkeys(s["model"] for s in self.steps if s.get("model"))),
+                "processing": processing_notice()}
+
+
+def receipt_sources(result: dict) -> list[dict]:
+    sources = []
+    if result.get("kind") == "accounts":
+        sources = [{"path": "/accounts/" + a["account_id"], "label": a["account_id"]}
+                   for a in result.get("items", [])]
+    elif result.get("kind") == "transactions" and result.get("group_by") == "month":
+        sources = [{"path": m.get("source_path"), "label": m["month"]} for m in result.get("months", [])]
+    else:
+        sources = [{"path": i.get("source_path"), "label": i.get("booking_id") or "Open source list"}
+                   for i in result.get("items", [])]
+    if result.get("source_path"):
+        sources.append({"path": result["source_path"], "label": "Open source"})
+    # These paths originate in tool results. Keep only supported host navigation routes.
+    unique = {}
+    for source in sources:
+        if source["path"] and re.match(r"^/(movements|payments|standing-orders|accounts|dashboard|loans|cards)(?:[/?]|$)", source["path"]):
+            unique.setdefault(source["path"], source)
+    return list(unique.values())
+
+
+TOOL_STEPS = {"get_accounts": "Reading accounts", "get_transactions": "Reading bookings",
+              "get_recent_transactions": "Reading recent bookings", "get_upcoming_payments": "Checking upcoming payments",
+              "present_result": "Selecting verified bookings", "save_widget": "Saving your requested widget"}
+
+
+def tool_step_label(name, arguments, result=None):
+    parts = [TOOL_STEPS.get(name, "Running a banking tool")]
+    if result is not None:
+        if result.get("account_id"):
+            parts.append("account " + result["account_id"])
+        if result.get("from_date") and result.get("to_date"):
+            parts.append(result["from_date"] + " to " + result["to_date"])
+        if "count" in result:
+            parts.append(str(result["count"]) + " matched records")
+        if name in ("get_transactions", "get_recent_transactions"):
+            parts.append({"debit": "debits", "credit": "credits"}.get(arguments.get("direction"), "all directions"))
+            if "excluded_internal_transfers" in result:
+                parts.append("internal transfers " + ("excluded" if result["excluded_internal_transfers"] else "included"))
+    return " · ".join(parts)
+
+
+async def traced_plan(history, context, trace):
+    ident = await trace.start("Understanding your question", model=LLM_PLANNER_NAME)
+    trace.planner_used = True
+    plan = await plan_timeframe(history, context)
+    label = "Requested time horizon resolved"
+    if plan.needs_date:
+        label = "Apertus requested a date clarification"
+    elif plan.kind == "recent_records":
+        label = "Requested newest-record lookup resolved"
+    elif plan.kind in ("historical_period", "future_period") and plan.from_date and plan.to_date:
+        label += " · " + plan.from_date + " to " + plan.to_date
+    await trace.finish(ident, label)
+    return plan
+
+
+async def traced_complete(messages, tools, trace, repair=False):
+    ident = await trace.start("Apertus preparing a response" if not repair else "Apertus revising an unverified explanation", model=LLM_NAME)
+    try:
+        message = await complete(messages, tools)
+    except Exception:
+        await trace.finish(ident, status="failed")
+        raise
+    await trace.finish(ident, "Apertus selected banking tools" if message.tool_calls else
+                       "Apertus wrote the explanation" if message.content else "Apertus returned no explanation")
+    return message
+
+
+async def traced_tool(name, arguments, token, trace, operation=None):
+    ident = await trace.start(tool_step_label(name, arguments))
+    try:
+        result = await (operation if operation is not None else run_tool(name, arguments, token))
+    except Exception:
+        await trace.finish(ident, status="failed")
+        raise
+    await trace.finish(ident, tool_step_label(name, arguments, result), receipt_sources(result))
+    if result.get("kind") in ("accounts", "transactions", "upcoming"):
+        await trace.done("Totals calculated in code" if name != "present_result" else "Selected totals recalculated in code")
+    return result
+
+
+async def chat_response(request, trace):
+    data = await run_chat(request, trace)
+    data["receipt"] = trace.payload()
+    data["planner_model"] = LLM_PLANNER_NAME if trace.planner_used else None
+    return data
+
+
+async def chat_events(request):
+    queue = asyncio.Queue(maxsize=64)
+    trace = RequestTrace(queue.put)
+
+    async def produce():
+        try:
+            await queue.put({"type": "final", "data": await chat_response(request, trace)})
+        except Exception as error:
+            await trace.fail_running()
+            public = error.detail if isinstance(error, HTTPException) and isinstance(error.detail, str) else "The request failed. Please retry."
+            log.warning("stream_failed error_type=%s", type(error).__name__)
+            await queue.put({"type": "error", "detail": public,
+                             "status_code": error.status_code if isinstance(error, HTTPException) else 502,
+                             "receipt": trace.payload()})
+
+    task = asyncio.create_task(produce())
+    try:
+        while True:
+            event = await queue.get()
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+            if event["type"] in ("final", "error"):
+                break
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(request: ChatRequest):
+    return StreamingResponse(chat_events(request), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @app.post("/api/chat")
 async def chat(request: ChatRequest) -> dict:
+    return await chat_response(request, RequestTrace())
+
+
+async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     start = time.perf_counter()
     if not (LLM_BASE_URL and LLM_NAME and LLM_API_KEY and LLM_TOOL_CALLS):
         raise HTTPException(503, "Configure a tool-calling model and backend credentials.")
+    if LLM_PLANNER_NAME not in {"apertus-v1-5-8b", "apertus-v1-5-70b"}:
+        raise HTTPException(503, "Configure a non-thinking Apertus 8B or 70B planner.")
+    session_step = await trace.start("Verifying your banking session")
     token = request.context.get("access_token", "")
     # Do not trust a client-supplied customer name or clock to select records or periods.
     customer = await bank_get(token, "/customer")
     info = await bank_get(token, "/system/info")
+    await trace.finish(session_step, "Banking session verified")
     context = {**request.context, "customer": customer, "today": info["today"]}
     # A reference is only a pointer: data and ownership always come from our cache.
     saved = RESULTS.get(request.last_analysis_id or "")
@@ -611,7 +802,7 @@ async def chat(request: ChatRequest) -> dict:
     wants_widget = widget_requested(last_question)
     # Widget-intent detection is unchanged; the separate planning step resolves
     # time constraints for read requests, not consent for dashboard writes.
-    timeframe = None if wants_widget else await plan_timeframe(request.messages, context)
+    timeframe = None if wants_widget else await traced_plan(request.messages, context, trace)
     if timeframe and timeframe.needs_date:
         question = timeframe.question or "Which date should I use as the end of the period?"
         question, valid = grounded_reply(question, [])
@@ -645,7 +836,7 @@ async def chat(request: ChatRequest) -> dict:
     results, tool_names = [], []
     reply = "The request needed too many steps. Please narrow the question."
     for _ in range(MAX_TOOL_ROUNDS):
-        message = await complete(messages, tools)
+        message = await traced_complete(messages, tools, trace)
         if not message.tool_calls:
             reply = message.content or ""
             break
@@ -661,7 +852,7 @@ async def chat(request: ChatRequest) -> dict:
                         raise ValueError(f"Use the resolved requested period: {timeframe.from_date} through {timeframe.to_date}.")
                 if call.function.name == "save_widget" and not wants_widget:
                     raise ValueError("The customer has not explicitly requested a widget save.")
-                result = await run_tool(call.function.name, arguments, token)
+                result = await traced_tool(call.function.name, arguments, token, trace)
                 if result.get("replaces_analysis_id"):
                     results = [r for r in results if r.get("analysis_id") != result["replaces_analysis_id"]]
                 results.append(result)
@@ -676,12 +867,13 @@ async def chat(request: ChatRequest) -> dict:
     # retrieved records. Reuse the planner for selection-only classification if
     # this request skipped early planning (for example, a new widget analysis).
     if timeframe is None and any(r["kind"] == "transactions" and "selection" not in r for r in results):
-        timeframe = await plan_timeframe(request.messages, context)
+        timeframe = await traced_plan(request.messages, context, trace)
     has_selection = any(r["kind"] == "transactions" and "selection" in r for r in results)
     if timeframe and not timeframe.needs_date and not timeframe.requires_subset and not has_selection:
         for index, result in enumerate(results):
             if result["kind"] == "transactions" and "selection" not in result:
-                selected = await present_result(token, result["analysis_id"], "all", [], "")
+                selected = await traced_tool("present_result", {"selection": "all"}, token, trace,
+                    present_result(token, result["analysis_id"], "all", [], ""))
                 selected["selection_defaulted"] = True
                 results[index] = selected
     results = [r for r in results if r["kind"] != "transactions" or "selection" in r]
@@ -693,7 +885,8 @@ async def chat(request: ChatRequest) -> dict:
         analysis = next((r for r in reversed(results) if r.get("analysis_id")), None)
         if analysis:
             try:
-                saved = await save_widget(token, analysis["analysis_id"], dashboard_id=context.get("dashboard_id") or "")
+                saved = await traced_tool("save_widget", {}, token, trace,
+                    save_widget(token, analysis["analysis_id"], dashboard_id=context.get("dashboard_id") or ""))
                 results.append(saved)
                 tool_names.append("save_widget")
                 widget_saved = True
@@ -710,7 +903,7 @@ async def chat(request: ChatRequest) -> dict:
         # Keep Apertus responsible for the explanation and any missing-information
         # question. One bounded repair avoids discarding those with an unsafe figure.
         try:
-            repair = await complete(repair_request(last_question, results, draft), [])
+            repair = await traced_complete(repair_request(last_question, results, draft), [], trace, repair=True)
             if not repair.tool_calls and repair.content:
                 repaired, valid = grounded_reply(repair.content, results)
                 if valid:
