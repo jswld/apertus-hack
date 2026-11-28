@@ -14,7 +14,7 @@
 Bank customers have money questions that fixed e-banking screens do not answer, so many of them copy their
 data into AI tools outside the bank. TrustRoom keeps that conversation inside the bank. It is a chat panel in
 ti&m's e-banking where a customer asks in her own words, in English, German or French, and gets answers built
-from her own records: tables, monthly charts, dashboard widgets, a day-by-day money calendar with what-if
+from her own records: tables, monthly charts, a money-flow chart of where her money went, dashboard widgets, a day-by-day money calendar with what-if
 scenarios, checks of uploaded documents and draft letters.
 
 The split of work is strict. **Apertus v1.5 70B decides what to look up and explains the result; Python
@@ -68,7 +68,10 @@ to her dashboard as fixed snapshots through the banking API. The money calendar 
 balance day by day up to a date she chooses, with an optional everyday-spending estimate taken from her own
 card, cash and TWINT bookings. She can move or remove a bill, or add a hypothetical payment, by dragging,
 picking a date or typing a sentence. Apertus turns the sentence into one structured change, and code accepts
-it only if the amount and date appear in what she wrote. Known payments and assumptions are always shown apart.
+it only if the amount and date appear in what she wrote. Known payments and assumptions are always shown apart. For "Where did my money go?" a money-flow (Sankey) chart
+shows money coming into the account on one side and leaving it on the other, grouped by the bank's own booking type
+(salary, card payments, bills, cash, transfers between her own accounts), since bookings have no categories;
+every band opens the bookings behind it.
 
 **Documents.** An uploaded PDF is stored through the banking API and converted to text by the local OCR
 service. Apertus decides whether it is a bill and, if so, extracts seven fields (creditor, amount, currency,
@@ -198,7 +201,10 @@ checked by hand instead.
   above.
 - **Money calendar.** 8 of 8 sentences turned into the right change, with both models, on the example sentences
   from the challenge brief.
-- **Automated tests.** 421 tests and 43 sub-tests run without the model (`pytest`).
+- **Money flow.** "Where did my money go in October?" shows CHF 5,252.12 in (salary, child support and
+  CHF 1,200.00 moved from her own savings) and CHF 4,636.02 out, the same October total as in the test set,
+  with CHF 616.10 left; correct in English and German in 9 to 14 s. Added after the test run above.
+- **Automated tests.** 446 tests and 43 sub-tests run without the model (`pytest`).
 
 **Known limitations.**
 
