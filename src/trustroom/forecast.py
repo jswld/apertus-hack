@@ -519,7 +519,7 @@ def static_file(name: str, media_type: str) -> FileResponse:
     path = HERE / name
     if not path.is_file():
         raise HTTPException(404, "Not available yet.")
-    return FileResponse(path, media_type=media_type)
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-cache"})
 
 
 # --- Phase 4: Apertus turns a sentence into one structured change ----------------------------

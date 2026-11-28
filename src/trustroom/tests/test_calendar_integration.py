@@ -129,3 +129,10 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 """
     result = subprocess.run([executable], input=script, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_ui_page_and_calendar_script_are_revalidated_after_a_rebuild():
+    client = TestClient(a.app)
+    for path in ('/', '/forecast.js'):
+        response = client.get(path)
+        assert response.status_code == 200 and response.headers['cache-control'] == 'no-cache'
