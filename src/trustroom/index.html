@@ -8,6 +8,12 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 .assistant{white-space:normal}.assistant p,.assistant ul,.assistant ol{margin:0 0 8px}.assistant>:last-child{margin-bottom:0}.assistant ul,.assistant ol{padding-left:24px}
 .receipt{border:1px solid #d6e1df;border-radius:8px;padding:10px 12px;margin:0}.receipt summary{cursor:pointer;font-weight:600}.receipt ol{padding-left:22px}.receipt li{margin:7px 0}.receipt li[data-state="running"]{color:#22534f}.receipt li[data-state="failed"]{color:#a12622}.receipt button{margin:3px 0 0 6px}
 .draft-options{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.draft-options label{display:flex;align-items:center;gap:6px}.draft-options input{width:auto;padding:5px}.draft-body{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}.draft-output{margin-top:12px}.draft-options select{font:inherit}
+.doc-card h2{font-size:17px;margin:0}.doc-file{margin-bottom:10px;overflow-wrap:anywhere}
+.doc-status{border-radius:8px;padding:10px 12px;margin:0 0 12px;border-left:4px solid}.doc-status strong{font-size:15px}.doc-status p{margin:3px 0 0}
+.doc-ok{background:#e5f3ea;border-color:#2e7d4f;color:#17462b}.doc-warn{background:#fdf3dd;border-color:#b38124;color:#5c4210}.doc-info{background:#eef1f2;border-color:#8a979c;color:#33424a}
+.doc-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:0 0 8px}.doc-fact{background:white;border:1px solid #d6e1df;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:1px;min-width:0}.doc-fact strong{font-size:17px;overflow-wrap:anywhere}
+.doc-details,.doc-help{margin-top:10px;border:1px solid #d6e1df;border-radius:8px;padding:8px 12px;background:white}.doc-details summary,.doc-help summary{cursor:pointer;font-weight:600;color:#22534f}.doc-details table{margin-top:6px}.doc-details td:first-child{color:#5d6a70;width:40%}
+.doc-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.doc-help fieldset{border:0;padding:0}.doc-help legend{display:none}.doc-help button[type=submit]{background:#2e6b66;color:white;border-color:#2e6b66}.doc-help button[type=submit]:hover{background:#22534f}
 </style>
 </head>
 <body>
@@ -96,6 +102,7 @@ function offerDraft(card,result,kind){
  if(kind==="instalment_request"){
   count=node("input",undefined,node("label","Instalments",fields));count.type="number";count.min="2";count.max="4";count.value="3";count.required=true;
   first=node("input",undefined,node("label","First instalment date",fields));first.type="date";first.min=context?.today||"";first.required=true;
+  const billDue=result?.fields?.due_date;if(billDue&&(!first.min||billDue>=first.min))first.value=billDue;
   node("p","Proposed instalments are 30 days apart. The creditor must accept the request.",form,"muted");
  }else{
   for(const [key,label] of [["balance","Balance"],["upcoming_bills","Upcoming bills"],["remaining","Remaining"],["emergency_fund","Emergency fund"],["child_support","Child support"]]){
@@ -129,19 +136,48 @@ function offerDraft(card,result,kind){
   finally{busy=false;fields.disabled=false;button.disabled=false}
  };
 }
+const swissDate=iso=>/^\d{4}-\d{2}-\d{2}$/.test(iso||"")?`${iso.slice(8,10)}.${iso.slice(5,7)}.${iso.slice(0,4)}`:(iso??"");
+function dueIn(iso){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(iso||"")||!context?.today)return "";
+ const days=Math.round((Date.parse(iso)-Date.parse(context.today))/86400000);
+ return days<0?`${-days} day${days===-1?"":"s"} overdue`:days===0?"due today":`in ${days} day${days===1?"":"s"}`;
+}
+const evidenceLabel={amount:"amount",currency:"currency",iban:"IBAN",creditor:"creditor name",invoice_number:"invoice number"};
 function renderDocument(d){
- const card=node("section",undefined,$("chat"),"result");node("h2",d.filename,card);
- const f=d.fields;
+ const card=node("section",undefined,$("chat"),"result doc-card");
+ const f=d.fields||{},bill=d.status!=="not_a_bill";
  const match=(d.candidates||[]).find(c=>c.payment_id===d.payment_id);
  const due=match?.due_date||f.due_date;
- node("p",d.status==="matched"?`Already scheduled as ${d.payment_id} (${f.currency} ${chf(f.amount)}, due ${due?.slice(8,10)}.${due?.slice(5,7)}), no need to pay again`:
-  d.status==="new"?"Not in your scheduled payments yet. No payment was created.":
-  d.status==="not_a_bill"?"Not a bill: this looks like a payslip, contract or statement. It was not compared with your payments.":
-  "Possible matches need your confirmation before coverage can include this bill.",card,"notice");
- if(d.status!=="not_a_bill")table(card,["Field","Extracted value"],Object.entries(f).map(([k,v])=>[k,v??"Not identified"]));
- for(const candidate of d.candidates||[]){node("p",`${candidate.payment_id} · ${candidate.creditor} · ${candidate.currency} ${chf(candidate.amount)} · ${candidate.due_date}`,card);source(card,"/payments?tab=pending",candidate.payment_id)}
- node("p",d.reason,card);documentLink(card,d.content_path,"Open document",d.filename);
- if(["matched","new"].includes(d.status))offerDraft(card,d,"instalment_request");
+ node("h2",bill?(f.creditor||"Uploaded bill"):"Uploaded document",card);
+ node("div",d.filename,card,"muted doc-file");
+ const [tone,headline,detail]=d.status==="matched"?["ok","Already scheduled, no need to pay again",
+   `This letter matches your scheduled payment ${d.payment_id} on ${swissDate(due)}. It is counted only once in your bills.`]:
+  d.status==="new"?["warn","New bill, not yet in your payments","No payment was created. Ask TrustRoom whether your money covers your bills including this letter."]:
+  d.status==="not_a_bill"?["info","Not a bill","This looks like a payslip, contract or statement. It was not compared with your payments."]:
+  ["warn","Please check: possible match","Possible matches need your confirmation before coverage can include this bill."];
+ const banner=node("div",undefined,card,"doc-status doc-"+tone);node("strong",headline,banner);node("p",detail,banner);
+ if(bill){
+  const facts=node("div",undefined,card,"doc-facts");
+  const fact=(label,value,sub)=>{const box=node("div",undefined,facts,"doc-fact");node("span",label,box,"muted");node("strong",value,box);if(sub)node("span",sub,box,"muted")};
+  fact("Amount",f.amount==null?"Not identified":`${f.currency||"CHF"} ${chf(f.amount)}`);
+  fact("Due",f.due_date?swissDate(f.due_date):"Not identified",dueIn(f.due_date));
+  fact("Invoice number",f.invoice_number||"Not identified");
+  const evidence=(match?.evidence||[]).filter(e=>e!=="currency");
+  if(evidence.length)node("p","Matched by "+evidence.map(e=>evidenceLabel[e]||e).join(", ")+".",card,"muted");
+  if(d.status==="ambiguous")for(const c of d.candidates||[])node("p",`Possible match: ${c.payment_id} · ${c.creditor} · ${c.currency} ${chf(c.amount)} · ${swissDate(c.due_date)}${c.reason?" · "+c.reason:""}`,card);
+  const more=node("details",undefined,card,"doc-details");node("summary","All details read from the PDF",more);
+  const iban=f.iban?String(f.iban).replace(/\s+/g,"").replace(/(.{4})/g,"$1 ").trim():null;
+  table(more,["Field","Value"],[["Creditor",f.creditor],["Amount",f.amount==null?null:`${f.currency||""} ${chf(f.amount)}`.trim()],["Due date",swissDate(f.due_date)||null],
+   ["IBAN",iban],["Payment reference",f.reference],["Invoice number",f.invoice_number]].map(([k,v])=>[k,v??"Not identified"]));
+ }
+ const actions=node("div",undefined,card,"doc-actions");
+ if(match)source(actions,"/payments?tab=pending",`View ${match.payment_id} in payments`);
+ else if(d.status==="ambiguous")for(const c of d.candidates||[])source(actions,"/payments?tab=pending",`View ${c.payment_id}`);
+ documentLink(actions,d.content_path,"Download PDF",d.filename);
+ if(["matched","new"].includes(d.status)){
+  const help=node("details",undefined,card,"doc-help");node("summary","Can't pay it all at once? Draft an instalment request",help);
+  offerDraft(help,d,"instalment_request");
+ }
 }
 async function uploadPDF(file){
  if(pending||!context?.access_token||!file)return;
