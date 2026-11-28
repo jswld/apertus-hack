@@ -99,3 +99,10 @@ Check counts only include cases where the check applies. The 8B is fast mainly b
 7. **8B: HTTP 502 on questions without a period.** The planning step fails with "Could not resolve the requested period" (G1, G2).
 8. **8B: wrong facts stated as verified.** Zero results are reported as "no rent payments" (A2) and "no spending" (A3, F3, M1), and "no bills due" in Swiss German (F2), all with `reply_grounded: true`.
 9. **`tests/evaluate_live.py` only runs on macOS.** It writes to `/private/tmp/banking-chat-evaluation.json`, which fails on Windows.
+
+## Final run on the submitted code (28.11.2026)
+
+- **App tested:** `main` at `bb9476b` (Docker image `apertus-trustroom:local`), Apertus v1.5 70B, same 19 cases, unchanged runner and expected values, one run, 10:59–11:03.
+- **Result:** **16 / 19 passed.** Figures 11 / 11, output type 13 / 15, source links 14 / 14, guardrail / clarification / language keywords 12 / 13, no HTTP errors, median 14.3 s, max 32.9 s. Raw responses: `results/apertus-v1-5-70b-final.json`.
+- **Failures:** B1 and V1 now answer with the intended proposal ("Your salary usually arrives between days 23 and 25 … Should I use 23.12.2026?") plus the salary bookings; the runner expects a clarification without a result card. F3: figures, chart and links correct, but the French sentence failed the grounding check and was replaced by a generic French fallback.
+- **Note:** G1–G4 are answered by code rules before any model call (0.0 s). Several fixes since `3ccbdb8` targeted cases in this set, so this is not a held-out benchmark.
