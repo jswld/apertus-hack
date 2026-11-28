@@ -151,11 +151,15 @@ const chf=n=>Number(n).toFixed(2);
 function table(p,headers,rows){for(const row of rows)for(const cell of row)node('td',String(cell),p)}
 const paths=[];function source(p,path,label){paths.push(path);node('button',label,p)}
 """+helpers+r"""
-const d={filename:'<img src=x>',status:'matched',payment_id:'PAY-0244',fields:{amount:440,currency:'CHF',due_date:'2026-11-30',creditor:'<script>'},candidates:[{payment_id:'PAY-0244',due_date:'2026-11-30',creditor:'Dentist',currency:'CHF',amount:440}],content_path:'/api/documents/'+'a'.repeat(32)+'/content',reason:'Verified'};
+const d={filename:'<img src=x>',status:'matched',payment_id:'PAY-0244',fields:{amount:440,currency:'CHF',due_date:'2026-11-30',creditor:'<script>'},candidates:[{payment_id:'PAY-0244',due_date:'2026-11-30',creditor:'Dentist',currency:'CHF',amount:440,evidence:['amount','iban','invoice_number']}],content_path:'/api/documents/'+'a'.repeat(32)+'/content',reason:'Verified'};
 renderDocument(d);
 function text(n){return n.textContent+' '+n.children.map(text).join(' ')}
-assert(text(chat).includes('Already scheduled as PAY-0244 (CHF 440.00, due 30.11), no need to pay again'));
-assert(text(chat).includes('Open document'));assert(paths.includes('/payments?tab=pending'));
+assert(text(chat).includes('Already scheduled, no need to pay again'));
+assert(text(chat).includes('matches your scheduled payment PAY-0244 on 30.11.2026'));
+assert(text(chat).includes('CHF 440.00'));assert(text(chat).includes('in 3 days'));
+assert(text(chat).includes('Matched by amount, IBAN, invoice number'));
+assert(text(chat).includes('Download PDF'));assert(paths.includes('/payments?tab=pending'));
+assert(text(chat).includes('View PAY-0244 in payments'));
 assert(!JSON.stringify(chat).includes('"tag":"script"'));
 const before=chat.children.length;documentLink(chat,'https://evil.test','bad');assert.equal(chat.children.length,before);
 """
