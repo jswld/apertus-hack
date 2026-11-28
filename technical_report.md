@@ -71,7 +71,8 @@ picking a date or typing a sentence. Apertus turns the sentence into one structu
 it only if the amount and date appear in what she wrote. Known payments and assumptions are always shown apart. For "Where did my money go?" a money-flow (Sankey) chart
 shows money coming into the account on one side and leaving it on the other, grouped by the bank's own booking type
 (salary, card payments, bills, cash, transfers between her own accounts), since bookings have no categories;
-every band opens the bookings behind it.
+every band opens the bookings behind it. The customer picks the period from quick buttons (last month, last 3
+or 6 months, this year so far) or her own dates; TrustRoom never guesses it.
 
 **Documents.** An uploaded PDF is stored through the banking API and converted to text by the local OCR
 service. Apertus decides whether it is a bill and, if so, extracts seven fields (creditor, amount, currency,
@@ -204,7 +205,7 @@ checked by hand instead.
 - **Money flow.** "Where did my money go in October?" shows CHF 5,252.12 in (salary, child support and
   CHF 1,200.00 moved from her own savings) and CHF 4,636.02 out, the same October total as in the test set,
   with CHF 616.10 left; correct in English and German in 9 to 14 s. Added after the test run above.
-- **Automated tests.** 446 tests and 43 sub-tests run without the model (`pytest`).
+- **Automated tests.** 457 tests and 43 sub-tests run without the model (`pytest`).
 
 **Known limitations.**
 

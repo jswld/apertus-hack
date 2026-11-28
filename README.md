@@ -40,8 +40,11 @@ Open [the banking UI](http://localhost:8090), log in with **daniela / daniela202
 Try **"Will my private account cover my bills until 23 December?"** The seeded data leaves
 **CHF 124.96** after listed bills, before everyday spending. Attach
 `starter/resources/Demodaten/Dokumente/P3_Daniela_Ruegg/Mahnung_Zahnarzt_Lina_Daniela_Rueegg.pdf`
-from this repository: the upload should show **"Already scheduled as PAY-0244"**.
-The reminder is already in the bills, so it must not be counted twice.
+from this repository: the upload should show **"Already scheduled, no need to pay again"** and
+name the scheduled payment `PAY-0244`. The reminder is already in the bills, so it must not be
+counted twice. Then click **"Money in & out"** and choose **"Last month"**: a money-flow chart for
+October shows **CHF 5,252.12** in (including CHF 1,200.00 from savings), **CHF 4,636.02** out and
+**CHF 616.10** kept, with every band linked to its bookings.
 
 `docker compose up --build` builds our code as `apertus-trustroom:local` and starts it on
 [port 3000](http://localhost:3000), with the supplied banking API, frontend and pinned OCR image.
