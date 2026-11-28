@@ -1748,4 +1748,5 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(Path(__file__).parent / "index.html")
+    # Revalidate on every load so a rebuilt container is never hidden by a cached old page.
+    return FileResponse(Path(__file__).parent / "index.html", headers={"Cache-Control": "no-cache"})
