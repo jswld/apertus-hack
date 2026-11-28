@@ -815,18 +815,34 @@ def widget_content(result: dict) -> dict:
             {"label": m["month"], "value": float(m["debit_chf"]), "booking_ids": m["booking_ids"]}
             for m in result["months"]], "y_label": "Gross expenses (CHF)"}
     elif result["kind"] == "transactions":
-        spec = {"type": "table", "columns": [{"key": "date", "label": "Date"}, {"key": "description", "label": "Transaction"},
+        spec = {"type": "table", "columns": [{"key": "date", "label": "Date", "format": "date"}, {"key": "description", "label": "Transaction"},
                  {"key": "amount", "label": "CHF", "format": "currency"}],
                 "rows": [{"date": r["date"], "description": r["description"], "amount": float(r["amount_chf"]),
                           "_booking_ids": [r["booking_id"]]} for r in result["items"]]}
     else:
-        spec = {"type": "table", "columns": [{"key": "date", "label": "Due"}, {"key": "payee", "label": "Payee"},
+        spec = {"type": "table", "columns": [{"key": "date", "label": "Due", "format": "date"}, {"key": "payee", "label": "Payee"},
                  {"key": "amount", "label": "CHF", "format": "currency"}, {"key": "source_id", "label": "Source"}],
                 "rows": [{"date": r["date"], "payee": r["payee"], "amount": float(r["amount_chf"]), "source_id": r["source_id"]}
                          for r in result["items"]]}
     spec["currency"] = "CHF"
     spec["footnote"] = result.get("note", "Saved snapshot of verified banking records.")
     return {"format": "declarative", "spec": spec, "refresh": {"mode": "static"}}
+
+
+async def free_widget_position(token: str, dashboard_id: str, spec: dict) -> dict | None:
+    """A new row below the existing widgets: tables use the full width (3 columns), charts 2.
+
+    Without a position the e-banking places a widget one column wide, which cuts off table columns.
+    If the layout cannot be read, the e-banking's default placement is kept.
+    """
+    try:
+        widgets = (await bank_get(token, f"/dashboards/{dashboard_id}")).get("widgets") or []
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return None
+    row = max((w["position"]["row"] + w["position"].get("height", 1) for w in widgets
+               if isinstance(w.get("position"), dict) and "row" in w["position"]), default=0)
+    table = spec.get("type") == "table"
+    return {"col": 0, "row": row, "width": 3 if table else 2, "height": 2 if table and len(spec.get("rows", [])) > 6 else 1}
 
 
 async def save_widget(token: str, analysis_id: str, title: str = "", dashboard_id: str = "") -> dict:
@@ -844,8 +860,12 @@ async def save_widget(token: str, analysis_id: str, title: str = "", dashboard_i
         dashboard_id = next((d["id"] for d in dashboards if d.get("is_default")), dashboards[0]["id"])
     if dashboard_id not in {d["id"] for d in dashboards}:
         raise ValueError("Dashboard not found in this customer's session.")
-    saved_widget = await bank_post(token, f"/dashboards/{dashboard_id}/widgets",
-                                   {"type": "custom", "title": title or result["title"], "custom": widget_content(result)})
+    content = widget_content(result)
+    widget = {"type": "custom", "title": title or result["title"], "custom": content}
+    position = await free_widget_position(token, dashboard_id, content["spec"])
+    if position:
+        widget["position"] = position
+    saved_widget = await bank_post(token, f"/dashboards/{dashboard_id}/widgets", widget)
     return {"kind": "widget_saved", "title": "Saved dashboard widget", "dashboard_id": dashboard_id,
             "widget_id": saved_widget["id"], "source_analysis_id": analysis_id, "source_path": f"/dashboard/{dashboard_id}",
             "note": "Saved snapshot; it does not refresh automatically."}
