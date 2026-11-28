@@ -1586,6 +1586,14 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     elif request.last_analysis_id and wants_widget:
         prompt += "\nThe previous analysis reference is unavailable. Ask to retrieve it again before saving; do not claim it was saved."
     messages = [{"role": "system", "content": prompt}, *[m.model_dump() for m in request.messages]]
+    if original_question and timeframe and timeframe.kind == "future_period":
+        # Replay the continued task as the current request, rather than leaving
+        # the model to interpret a standalone "yes" or relative-date fragment.
+        messages[-1] = {"role": "user", "content": last_question
+            + f"\nConfirmed analysis period: {timeframe.from_date} through {timeframe.to_date}."
+            + ("\nContinue the original coverage request now: retrieve the current account balance and known upcoming bills using the banking tools. "
+               "The date clarification is complete. Future salary and living expenses are excluded; neither payroll details nor a salary amount are needed."
+               if salary_horizon(last_question) else "")}
     allowed_tools = set(LOCAL_TOOLS)
     if timeframe:
         policies = {"future_period": {"get_accounts", "get_upcoming_payments"},

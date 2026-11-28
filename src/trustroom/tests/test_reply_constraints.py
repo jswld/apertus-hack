@@ -872,20 +872,28 @@ def test_no_monthly_estimate_with_sparse_or_multiple_salary_streams(salary_recor
     assert result['salary_estimate'] is None
 
 
-def test_salary_horizon_proposes_then_confirmation_runs_coverage(monkeypatch, salary_records):
+@pytest.mark.parametrize('question,answer', [
+    ('How much money do I have left until my next salary, after all fixed costs?', 'yes'),
+    ('Reicht mein Geld bis zum nächsten Lohn?', 'ja'),
+    ('Mon argent suffit-il jusqu’au prochain salaire ?', 'oui'),
+])
+def test_salary_horizon_proposes_then_confirmation_runs_coverage(monkeypatch, salary_records, question, answer):
     async def plan(*args):
         return banking.TimeframePlan(kind='mixed_or_other', needs_date=True)
     monkeypatch.setattr(banking, 'plan_timeframe', plan)
     client = TestClient(banking.app)
-    history = [{'role': 'user', 'content': 'How much money do I have left until my next salary, after all fixed costs?'}]
+    history = [{'role': 'user', 'content': question}]
     first = client.post('/api/chat', json={'messages': history, 'context': {'access_token': 'test-owner'}}).json()
-    assert '23.12.2026' in first['reply'] and 'not a confirmed' in first['reply']
+    assert '23.12.2026' in first['reply']
     assert not any(result['kind'] == 'upcoming' for result in first['results'])
-    history += [{'role': 'assistant', 'content': first['reply']}, {'role': 'user', 'content': 'yes'}]
+    history += [{'role': 'assistant', 'content': first['reply']}, {'role': 'user', 'content': answer}]
     replies = iter([tool('get_upcoming_payments', {'account_id': 'PRIVATE', 'from_date': '2026-11-27', 'to_date': '2026-12-23'}),
         SimpleNamespace(content='The remaining balance after listed bills is CHF 80.00, before everyday spending.', tool_calls=None)])
     async def complete(messages, tools):
-        assert 'How much money do I have left until my next salary' in messages[0]['content']
+        assert question in messages[0]['content']
+        if messages[-1]['role'] == 'user':
+            assert question in messages[-1]['content']
+            assert '2026-11-27 through 2026-12-23' in messages[-1]['content']
         return next(replies)
     monkeypatch.setattr(banking, 'complete', complete)
     second = client.post('/api/chat', json={'messages': history, 'context': {'access_token': 'test-owner'}}).json()
