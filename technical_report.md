@@ -6,7 +6,7 @@ numbers say.
 - **Challenge partner:** ti&m
 - **Challenge:** `challenge name`
 - **Event:** On-site Zurich
-- **Team:** `team name` — `member`, `member`, `member`
+- **Team:** Aperta — Claudio, Jules, Parian
 - **Demo:** `link to video`
 
 ## 1. Summary
