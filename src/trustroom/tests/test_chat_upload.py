@@ -90,6 +90,14 @@ def test_unverified_bill_blocks_coverage(status):
     with pytest.raises(ValueError):a.apply_document_to_coverage(coverage(),d)
 
 
+def test_non_bill_document_leaves_coverage_unchanged():
+    # After uploading a payslip or contract, the bills question must still be answered.
+    d=document('not_a_bill');d['fields']=dict.fromkeys(d['fields'])
+    result=a.apply_document_to_coverage(coverage(),d)
+    assert result['total_chf']=='2950.20' and result['remaining_chf']=='124.96' and len(result['items'])==1
+    assert 'not a bill' in result['note'] and result['document_context']['status']=='not_a_bill'
+
+
 def test_new_bill_outside_horizon_not_added():
     d=document('new');d['fields']['due_date']='2027-01-01'
     result=a.apply_document_to_coverage(coverage(),d)

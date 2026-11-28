@@ -327,9 +327,21 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "matched")
 
     async def test_other_document_is_never_treated_as_new_bill(self):
-        result, _ = await self.run_pipeline(content=json.dumps({"document_type": "other", "fields": GOOD}))
-        self.assertEqual(result["status"], "ambiguous")
+        # A payslip or contract is "not_a_bill": never "new", never compared with payments,
+        # and its reason says so instead of reporting missing bill fields.
+        result, calls = await self.run_pipeline(content=json.dumps({"document_type": "other", "fields": GOOD}))
+        self.assertEqual(result["status"], "not_a_bill")
+        self.assertEqual(result["document_type"], "other")
+        self.assertIsNone(result["payment_id"])
+        self.assertEqual(result["candidates"], [])
         self.assertTrue(all(v is None for v in result["fields"].values()))
+        self.assertIn("not a bill", result["reason"])
+        self.assertNotIn("Missing or invalid bill fields", result["reason"])
+        self.assertFalse(any(r.url.path.endswith(("upcoming-payments", "system/info")) for r in calls))
+
+    async def test_invoice_reports_its_document_type(self):
+        result, _ = await self.run_pipeline()
+        self.assertEqual(result["document_type"], "invoice")
 
     async def test_invented_amount_or_identifier_requires_review(self):
         for key, value in [("amount", 441), ("due_date", "2026-12-30"), ("invoice_number", "2026-9999"),
@@ -422,7 +434,7 @@ async def live_evaluate(output):
                 os.environ["LLM_NAME"] = model
                 start = time.perf_counter()
                 try:
-                    fields, errors, _ = await documents._extract_fields(http, markdown)
+                    fields, errors, _, _ = await documents._extract_fields(http, markdown)
                     correct = score_fields(fields, case["fields"], errors)
                     failure = None
                 except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
