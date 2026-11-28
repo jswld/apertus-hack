@@ -14,6 +14,8 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 .doc-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:0 0 8px}.doc-fact{background:white;border:1px solid #d6e1df;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:1px;min-width:0}.doc-fact strong{font-size:17px;overflow-wrap:anywhere}
 .doc-details,.doc-help{margin-top:10px;border:1px solid #d6e1df;border-radius:8px;padding:8px 12px;background:white}.doc-details summary,.doc-help summary{cursor:pointer;font-weight:600;color:#22534f}.doc-details table{margin-top:6px}.doc-details td:first-child{color:#5d6a70;width:40%}
 .doc-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.doc-help fieldset{border:0;padding:0}.doc-help legend{display:none}.doc-help button[type=submit]{background:#2e6b66;color:white;border-color:#2e6b66}.doc-help button[type=submit]:hover{background:#22534f}
+/* Money-flow chart: self-contained, offline SVG with keyboard-accessible sources. */
+.money-flow{margin:12px 0;background:white;border:1px solid #d6e1df;border-radius:10px;padding:10px;max-width:940px;box-sizing:border-box}.money-flow svg{display:block;width:100%;height:auto;overflow:visible}.money-flow text{font-family:system-ui,sans-serif;fill:#22534f;font-size:12px;paint-order:stroke;stroke:white;stroke-width:3px;stroke-linejoin:round}.money-flow .flow-heading{font-weight:700;fill:#5d6a70}.money-flow .flow-amount{font-weight:650;fill:#0b1e2a}.money-flow [role=link]{cursor:pointer;outline:none}.money-flow [role=link]:focus-visible rect,.money-flow [role=link]:focus-visible path{stroke:#0b1e2a;stroke-width:3px}.money-flow .flow-band{opacity:.35}.money-flow .flow-band:hover{opacity:.65}.flow-totals{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.flow-total{flex:1;min-width:105px;border:1px solid #d6e1df;background:white;border-radius:7px;padding:8px}.flow-total strong{display:block;white-space:nowrap}.flow-legend{color:#765517;font-size:12px}.flow-sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 </style>
 </head>
 <body>
@@ -278,11 +280,77 @@ function offerCalendar(card,result){
   load(state);
  };
 }
+function renderMoneyFlow(card,result){
+ const frame=node("div",undefined,card,"money-flow"),chart=node("div",undefined,frame);
+ const footer=node("div",undefined,card);
+ // Keep the existing period line below the chart rather than repeating it.
+ const period=card.querySelector("p.muted");if(period)footer.append(period);
+ const totals=node("div",undefined,footer,"flow-totals");
+ for(const [label,value] of [["Money in",result.total_in_chf],["Money out",result.total_out_chf],["Net change",result.difference_chf]]){
+  const box=node("div",undefined,totals,"flow-total");node("span",label,box,"muted");node("strong",`CHF ${chf(value)}`,box);
+ }
+ node("p","Amber: savings used or change in the account balance.",footer,"flow-legend");
+ const details=node("details",undefined,footer);node("summary","Check the bookings behind each flow",details);
+ const sources=node("div",undefined,details,"flow-sources"),buttons=new Map();
+ for(const n of result.nodes){
+  const box=node("span",undefined,sources);source(box,n.source_path,n.label);
+  if(box.firstElementChild)buttons.set(n.id,box.firstElementChild);
+ }
+ const amount=Number(result.total_flow_chf);
+ if(!(amount>0)){node("p","No booked money movements in this period.",chart,"muted");return}
+ let previousWidth=0;
+ function draw(){
+  const width=Math.max(280,Math.min(920,Math.round(chart.getBoundingClientRect().width)||360));
+  if(width===previousWidth)return;previousWidth=width;chart.replaceChildren();
+  const columns=[0,2].map(column=>result.nodes.filter(n=>n.column===column&&Number(n.amount_chf)>0));
+  const count=Math.max(...columns.map(list=>list.length)),gap=46,top=60,flowHeight=Math.min(280,Math.max(190,width*.55));
+  const height=top+flowHeight+(count-1)*gap+20,scale=flowHeight/amount,hubX=width/2-6,hubY=top+(count-1)*gap/2;
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");chart.append(svg);
+  svg.setAttribute("viewBox",`0 0 ${width} ${height}`);svg.setAttribute("role","group");svg.setAttribute("aria-label","Money flow in CHF. Select a flow to open its source bookings.");
+  function el(tag,attrs,parent,text){const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs||{}))e.setAttribute(k,String(v));if(text!==undefined)e.textContent=text;parent.append(e);return e}
+  el("title",{},svg,`Money flow from ${result.from_date} to ${result.to_date}`);
+  el("text",{x:0,y:17,class:"flow-heading"},svg,"Money in");el("text",{x:width,y:17,"text-anchor":"end",class:"flow-heading"},svg,"Money out");
+  const bands=el("g",{},svg),labels=el("g",{},svg);
+  function colour(n){return n.balance_adjustment||n.id==="source_savings"?"#b38124":n.own_account_transfer?"#6c918c":"#2e6b66"}
+  function interactive(group,n){
+   const names=(n.source_accounts||[]).map(a=>a.name).filter(Boolean).join(", ");
+   const tip=`${n.label}: CHF ${chf(n.amount_chf)}${names?" · "+names:""}${n.balance_adjustment?" · "+n.note:""}${n.own_account_transfer?" · Own-account transfer":""}`;
+   el("title",{},group,tip);
+   const button=buttons.get(n.id);if(!button)return;
+   group.setAttribute("role","link");group.setAttribute("tabindex","0");group.setAttribute("aria-label",tip+". Open source bookings.");
+   group.onclick=()=>button.click();group.onkeydown=event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();button.click()}};
+  }
+  for(const [side,list] of columns.entries()){
+   let y=top+(count-list.length)*gap/2,offset=0;
+   for(const n of list){
+    const h=Number(n.amount_chf)*scale,c=colour(n),fromX=side===0?8:hubX+12,toX=side===0?hubX:width-8;
+    const fromY=side===0?y:hubY+offset,toY=side===0?hubY+offset:y,mid=(fromX+toX)/2;
+    const band=el("g",{},bands);interactive(band,n);
+    el("path",{d:`M ${fromX} ${fromY} C ${mid} ${fromY}, ${mid} ${toY}, ${toX} ${toY} L ${toX} ${toY+h} C ${mid} ${toY+h}, ${mid} ${fromY+h}, ${fromX} ${fromY+h} Z`,fill:c,class:"flow-band"},band);
+    const group=el("g",{},labels);interactive(group,n);
+    el("rect",{x:side===0?0:width-8,y,width:8,height:h,fill:c,rx:2},group);
+    const textX=side===0?0:width,anchor=side===0?"start":"end";
+    // Two short lines keep labels readable at panel width; text never enters an HTML parser.
+    const words=n.label.split(/\s+/),lines=[""];const limit=Math.max(17,Math.floor((width/2-15)/6.5));
+    for(const word of words){if(lines[lines.length-1].length+word.length+1>limit)lines.push(word);else lines[lines.length-1]+=(lines[lines.length-1]?" ":"")+word}
+    lines.forEach((line,i)=>el("text",{x:textX,y:y-19-(lines.length-1-i)*14,"text-anchor":anchor},group,line));
+    el("text",{x:textX,y:y-4,"text-anchor":anchor,class:"flow-amount"},group,`CHF ${chf(n.amount_chf)}`);
+    y+=h+gap;offset+=h;
+   }
+  }
+  const account=result.nodes.find(n=>n.column===1),hub=el("g",{},labels);interactive(hub,account);
+  el("rect",{x:hubX,y:hubY,width:12,height:flowHeight,fill:"#22534f",rx:3},hub);
+  el("text",{x:width/2,y:hubY-23,"text-anchor":"middle",class:"flow-heading"},hub,account.label);
+  el("text",{x:width/2,y:hubY-8,"text-anchor":"middle",class:"flow-amount"},hub,`CHF ${chf(account.amount_chf)}`);
+ }
+ draw();if(typeof ResizeObserver!=="undefined"){const observer=new ResizeObserver(()=>{if(!frame.isConnected){observer.disconnect();return}draw()});observer.observe(chart)}
+}
 function render(result){
  const card=node("section",undefined,$("chat"),"result");node("h2",result.title,card);
  if(result.from_date)node("p",`${result.from_date} to ${result.to_date}${result.account_id?" · "+result.account_id:""}`,card,"muted");
  if(result.kind==="accounts"){
   table(card,["Account","Balance CHF"],result.items.map(a=>[`${a.name} (${a.account_id})`,chf(a.current_balance_chf)]));
+ }else if(result.kind==="money_flow"){renderMoneyFlow(card,result);
  }else if(result.kind==="transactions"){
   node("p",result.requested_count?`${result.count} booked records${result.same_day_ties_included?" · requested "+result.requested_count+"; cutoff-date ties included":""}`:`${result.count} records · Expenses CHF ${chf(result.debit_chf)} · Credits CHF ${chf(result.credit_chf)}`,card);
   if(result.display==="bar"){
