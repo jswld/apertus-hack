@@ -20,12 +20,13 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 @media(prefers-reduced-motion:reduce){.receipt li,.receipt-body,.step-icon{transition:none}.receipt li{animation:none}.step-icon,.working-dot{animation-duration:1.6s}}
 /* Money-flow chart: self-contained, offline SVG with keyboard-accessible sources. */
 .money-flow{margin:12px 0;background:white;border:1px solid #d6e1df;border-radius:10px;padding:10px;max-width:940px;box-sizing:border-box}.money-flow svg{display:block;width:100%;height:auto;overflow:visible}.money-flow text{font-family:system-ui,sans-serif;fill:#22534f;font-size:12px;paint-order:stroke;stroke:white;stroke-width:3px;stroke-linejoin:round}.money-flow .flow-heading{font-weight:700;fill:#5d6a70}.money-flow .flow-amount{font-weight:650;fill:#0b1e2a}.money-flow [role=link]{cursor:pointer;outline:none}.money-flow [role=link]:focus-visible rect,.money-flow [role=link]:focus-visible path{stroke:#0b1e2a;stroke-width:3px}.money-flow .flow-band{opacity:.35}.money-flow .flow-band:hover{opacity:.65}.flow-totals{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.flow-total{flex:1;min-width:105px;border:1px solid #d6e1df;background:white;border-radius:7px;padding:8px}.flow-total strong{display:block;white-space:nowrap}.flow-legend{color:#765517;font-size:12px}.flow-sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.period-custom{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.period-custom[hidden]{display:none}.period-custom label{flex:1;min-width:120px}.period-custom input{padding:6px}
 </style>
 </head>
 <body>
 <div id="where">Connecting to your banking session…</div>
 <p id="welcome">Ask about your money in your own words. TrustRoom reads your own accounts and links figures to their source records.</p>
-<div class="examples"><button data-question="How much money do I have left until my next salary, after all fixed costs?">Until my next salary</button><button data-question="Which bills are due in the next 30 days from my private account?">Upcoming bills</button><button data-question="Did I pay my rent in each of the last 3 complete months?">Rent check</button><button data-question="Show my monthly spending over the last 6 complete months as a chart.">Spending chart</button></div>
+<div class="examples"><button data-question="How much money do I have left until my next salary, after all fixed costs?">Until my next salary</button><button data-question="Which bills are due in the next 30 days from my private account?">Upcoming bills</button><button data-question="Did I pay my rent in each of the last 3 complete months?">Rent check</button><button data-question="Show my monthly spending over the last 6 complete months as a chart.">Spending chart</button><button id="money-flow-entry" title="See where your money came from and where it went" aria-label="See where your money came from and where it went">Money in &amp; out</button></div>
 <div id="chat" aria-live="polite"></div>
 <input id="pdf" type="file" accept="application/pdf,.pdf" hidden>
 <form id="ask" class="composer"><button id="attach" type="button" disabled>Attach PDF</button><input id="question" aria-label="Your financial question" placeholder="Ask about your finances…" autocomplete="off" disabled><button id="send" class="primary" type="submit" disabled>Send</button></form>
@@ -287,6 +288,41 @@ function offerCalendar(card,result){
   load(state);
  };
 }
+function moneyFlowPeriods(today){
+ const [year,month]=today.split("-").map(Number);
+ const iso=date=>date.toISOString().slice(0,10);
+ const end=iso(new Date(Date.UTC(year,month-1,0)));
+ return [["Last month",iso(new Date(Date.UTC(year,month-2,1))),end],
+  ["Last 3 months",iso(new Date(Date.UTC(year,month-4,1))),end],
+  ["Last 6 months",iso(new Date(Date.UTC(year,month-7,1))),end],
+  ["This year so far",`${year}-01-01`,today]];
+}
+function renderPeriodChoice(card,result={}){
+ const token=context?.access_token,today=result.today||context?.today;
+ if(!today){node("p","Connect to your banking session to choose a period.",card);return}
+ const minimum=result.data_from||"2023-12-01",maximum=[result.data_to||today,today].sort()[0];
+ const choices=node("div",undefined,card,"examples");
+ const choose=(from,to)=>{
+  if(pending||token!==context?.access_token)return;
+  if(from<minimum||to>maximum||from>to)return;
+  const format=iso=>iso.split("-").reverse().join(".");
+  ask(`Where did my money go from ${format(from)} to ${format(to)}?`);
+ };
+ for(const [label,from,to] of moneyFlowPeriods(today)){
+  const button=node("button",label,choices);button.type="button";
+  button.disabled=to<minimum||from>maximum;
+  button.onclick=()=>choose(from<minimum?minimum:from,to>maximum?maximum:to);
+ }
+ const custom=node("button","Custom…",choices);custom.type="button";
+ const form=node("form",undefined,card,"period-custom");form.hidden=true;
+ const from=node("input",undefined,node("label","From",form)),to=node("input",undefined,node("label","To",form));
+ for(const input of [from,to]){input.type="date";input.min=minimum;input.max=maximum;input.required=true}
+ from.value=moneyFlowPeriods(today)[0][1];to.value=maximum;
+ const validation=node("p","",form,"muted"),submit=node("button","Show money flow",form);submit.type="submit";
+ const validate=()=>{to.min=from.value||minimum;submit.disabled=!from.value||!to.value||from.value<minimum||to.value>maximum||from.value>to.value;validation.textContent=submit.disabled?"Choose an ordered range within the bank’s available dates.":""};
+ from.oninput=to.oninput=validate;custom.onclick=()=>{form.hidden=!form.hidden;validate()};
+ form.onsubmit=event=>{event.preventDefault();validate();if(!submit.disabled)choose(from.value,to.value)};
+}
 function renderMoneyFlow(card,result){
  const frame=node("div",undefined,card,"money-flow"),chart=node("div",undefined,frame);
  const footer=node("div",undefined,card);
@@ -355,7 +391,8 @@ function renderMoneyFlow(card,result){
 function render(result){
  const card=node("section",undefined,$("chat"),"result");node("h2",result.title,card);
  if(result.from_date)node("p",`${result.from_date} to ${result.to_date}${result.account_id?" · "+result.account_id:""}`,card,"muted");
- if(result.kind==="accounts"){
+ if(result.kind==="period_choice"){renderPeriodChoice(card,result);
+ }else if(result.kind==="accounts"){
   table(card,["Account","Balance CHF"],result.items.map(a=>[`${a.name} (${a.account_id})`,chf(a.current_balance_chf)]));
  }else if(result.kind==="money_flow"){renderMoneyFlow(card,result);
  }else if(result.kind==="transactions"){
@@ -465,6 +502,7 @@ async function ask(question){
  }catch(error){if(token===context?.access_token){show("error",error.message);receipt.finish(error.receipt,true);messages.pop();$("status").textContent="Request failed; you can retry."}}
  finally{activeRequest=null;pending=false;$("attach").disabled=!context?.access_token;$("question").disabled=!context?.access_token;$("send").disabled=!context?.access_token;$("question").focus()}
 }
+$("money-flow-entry").onclick=()=>{if(pending||!context?.access_token)return;const card=node("section",undefined,$("chat"),"result assistant");node("h2","Which period would you like to see?",card);renderPeriodChoice(card)};
 $("ask").onsubmit=e=>{e.preventDefault();ask($("question").value)};
 for(const button of document.querySelectorAll("[data-question]"))button.onclick=()=>ask(button.dataset.question);
 </script>

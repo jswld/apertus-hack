@@ -1050,6 +1050,14 @@ def money_flow_requested(question: str) -> bool:
         r"\bgeld\b.{0,40}\b(?:geflossen|geblieben)\b|\bincome\s+(?:vs\.?|versus|and)\s+(?:spending|expenses)\b", text))
 
 
+def money_flow_has_period(question: str, today: date) -> bool:
+    """Only customer-supplied calendar wording permits a money-flow query."""
+    text = normalised_words(question)
+    return bool(explicit_dates(question, today) or relative_month_count(question)
+        or re.search(r"\b(?:" + "|".join(MONTH_NAMES) + r")\b", text)
+        or re.search(r"\b(?:20\d{2}|last month|this month|this year|year to date|ytd|last week|this week|letzten? monat|dieses jahr|diesen monat|mois dernier|cette annee|ce mois)\b", text))
+
+
 def money_flow_reply_request(question: str, result: dict) -> list[dict]:
     """Small prose-only context, so the explanation does not repeat the entire chart."""
     facts = {k: result[k] for k in ("from_date", "to_date", "largest_source", "largest_use", "savings_used_chf")}
@@ -1684,6 +1692,13 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     if asks_for_other_owner(last_question, customer):
         await trace.done("Refused name-based access outside the authenticated customer")
         return finish_chat(start, "I cannot access another person's accounts. I can only access your authenticated banking records.")
+    if money_flow_requested(last_question) and not money_flow_has_period(last_question, date.fromisoformat(info["today"])):
+        await trace.done("Asked for a period; no model or analysis tool called")
+        question = {"en": "Which period would you like to see?", "de": "Welchen Zeitraum möchtest du sehen?",
+                    "fr": "Quelle période souhaites-tu voir ?"}[reply_language(last_question)]
+        return finish_chat(start, question, [{"kind": "period_choice", "title": "Choose a period",
+            "today": info["today"], "data_from": info.get("data_from", "2023-12-01"),
+            "data_to": min(info.get("data_to", info["today"]), info["today"])}])
     document = owned_document(request.document_analysis_id, token) if request.document_analysis_id else None
     if document_question(last_question, document):
         return await answer_document_question(start, request, context, document, last_question, trace)

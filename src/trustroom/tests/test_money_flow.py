@@ -282,3 +282,36 @@ for(const width of [340,900]){
 """
     completed = subprocess.run(['node'], input=script, text=True, capture_output=True)
     assert completed.returncode == 0, completed.stderr
+
+@pytest.mark.parametrize('question', ['Where does my money go?', 'Show my money flow', 'Wohin ist mein Geld geflossen?'])
+def test_unspecified_money_flow_asks_without_model_or_tools(monkeypatch, question):
+    for key, value in {'LLM_NAME': 'apertus-v1-5-70b', 'LLM_BASE_URL': 'https://example.invalid', 'LLM_API_KEY': 'test'}.items():
+        monkeypatch.setattr(a, key, value)
+    calls = api_fixture(monkeypatch, [])
+    async def forbidden(*args, **kwargs):
+        raise AssertionError('No model call permitted before period selection')
+    monkeypatch.setattr(a, 'plan_timeframe', forbidden)
+    monkeypatch.setattr(a, 'complete', forbidden)
+    body = TestClient(a.app).post('/api/chat', json={'messages': [{'role': 'user', 'content': question}], 'context': {'access_token': 'owner'}}).json()
+    assert body['results'][0]['kind'] == 'period_choice'
+    assert body['tools'] == []
+    assert [path for path, _ in calls] == ['/customer', '/system/info']
+
+@pytest.mark.parametrize('period', ['in October', 'last month', 'last 3 months', 'from 01.08.2026 to 31.10.2026', 'this year so far'])
+def test_customer_period_is_recognised(period):
+    assert a.money_flow_has_period('Where did my money go ' + period + '?', a.date(2026, 11, 27))
+
+
+def test_picker_dates_follow_bank_clock():
+    html = (ROOT / 'index.html').read_text()
+    assert 'id="money-flow-entry"' in html
+    code = html[html.index('function moneyFlowPeriods('):html.index('function renderPeriodChoice(')]
+    script = "const assert=require('node:assert/strict');\n" + code + r'''
+assert.deepEqual(moneyFlowPeriods('2026-11-27'),[
+ ['Last month','2026-10-01','2026-10-31'],['Last 3 months','2026-08-01','2026-10-31'],
+ ['Last 6 months','2026-05-01','2026-10-31'],['This year so far','2026-01-01','2026-11-27']]);
+assert.deepEqual(moneyFlowPeriods('2024-03-10')[0],['Last month','2024-02-01','2024-02-29']);
+assert.deepEqual(moneyFlowPeriods('2026-01-01')[1],['Last 3 months','2025-10-01','2025-12-31']);
+'''
+    result = subprocess.run(['node'], input=script, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
