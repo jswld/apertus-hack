@@ -63,7 +63,10 @@ validates (amounts and dates must appear in her words). Known payments and assum
 **Documents.** A PDF is stored through the banking API, converted locally by the OCR service, then Apertus
 classifies it (`invoice` or `other`) and extracts seven bill fields as JSON; each value must be found in the OCR
 text. Bills are matched against scheduled payments by creditor or IBAN, amount and invoice number ("Already
-scheduled as PAY-0244" → counted once); a payslip or contract is shown as "not a bill" and not compared.
+scheduled as PAY-0244" → counted once). A Swiss payslip or consumer-credit instalment contract is not a bill:
+deterministic code reads its figures from the OCR tables and compares them with her bank (salary booking;
+instalments debited and scheduled), and Apertus answers questions about it from those verified facts only,
+without tools; general salary, bills or payday questions stay with the banking tools.
 Ambiguous matches require the customer's review before a coverage check uses them. From a bill she can draft an
 instalment request; from a coverage result, a summary for free budget counselling. Apertus writes the wording,
 code computes the plan and validates every amount, date and IBAN in the text, with a template fallback.
@@ -180,7 +183,11 @@ covered by the runner; the upload was checked live instead (below). Run 28.11.20
 - **Payday (final code):** "when is my next payday" → 23rd–25th, last 25.11, next about 23–25.12, labelled as an
   estimate, salary bookings linked, 3.7 s; the next-salary coverage question proposes 23.12.2026 and, confirmed,
   gives 8 bills CHF 2,950.20, CHF 124.96 left.
-- **Offline tests:** 395 tests + 43 subtests (`pytest src/trustroom/tests`).
+- **Payslip and contract (final code, Apertus-written from verified facts):** "Is the child allowance included
+  in my salary?" → yes, CHF 215.00, payout 3,002.12 matches booking BK-01846; "How much do I still owe on my
+  washing machine?" → CHF 311.20, 4 of 24 instalments left, next PAY-0245 on 07.12. With the payslip attached,
+  the next-salary question still uses the bank data (124.96 left). The chat eval above ran before this feature.
+- **Offline tests:** 421 tests + 43 subtests (`pytest src/trustroom/tests`).
 
 **Known limitations:**
 - Transactions have no category or purchase channel; "online shopping" is an explicit, identifiable subset of
@@ -189,8 +196,8 @@ covered by the runner; the upload was checked live instead (below). Run 28.11.20
   is never included, so a horizon past the next salary can show a negative balance.
 - Apertus's sentence can vary between runs and be wrong while the cards stay correct (once: "only rent and tax
   are scheduled" for a period with 9 scheduled bills). The grounding check covers amounts, not such claims.
-- Payslip and contract questions are recognised as "not a bill" but not yet answered. The OCR does not decode
-  the Swiss QR code; fields come from printed text.
+- The payslip and contract reader knows these Swiss German layouts only; other documents are shown as "not a
+  bill". The OCR does not decode the Swiss QR code; fields come from printed text.
 - Widgets are snapshots without automatic refresh. Only Daniela was evaluated; credit-card settlement (Lukas)
   and loan bookings (Marco) are not modelled separately.
 - Answers take about 3 s to over a minute on the shared gateway; the endpoint is not fully deterministic even
