@@ -296,13 +296,13 @@ function render(result){
   table(details,["Date","Description","CHF","Source"],result.items.map(r=>{const box=node("span");source(box,r.source_path,r.booking_id);return[r.date,r.description,chf(r.amount_chf),box]}));
  }else if(result.kind==="upcoming"){
   node("p",`Balance CHF ${chf(result.current_balance_chf)} · Bills CHF ${chf(result.total_chf)} · Remainder CHF ${chf(result.remaining_chf)}`,card);
-  table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");documentLink(box,r.source_path,"Open document");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
+  table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");documentLink(box,r.source_path,"Download PDF");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
   offerCalendar(card,result);
   offerDraft(card,result,"counselling_summary");
  }else if(result.kind==="widget_saved"){
   node("p","Snapshot saved to your banking dashboard.",card);source(card,result.source_path,"Open dashboard");send("widgets-changed",{dashboard_id:result.dashboard_id});
  }else if(result.kind==="document_facts"){
-  renderFacts(card,result.facts);documentLink(card,result.content_path,"Open document",result.filename);
+  renderFacts(card,result.facts);documentLink(card,result.content_path,"Download PDF",result.filename);
  }
  if(result.note)node("p",result.note,card,"notice");
 }
