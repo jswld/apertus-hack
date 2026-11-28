@@ -122,6 +122,13 @@ def fact_document(facts):
     ('Show my monthly spending as a chart.',PAYSLIP_FACTS,False),
     ('Will my private account cover my bills until 23 December?',CONTRACT_FACTS,False),
     ('Is the child allowance included in my salary?',None,False),
+    ('How much money do I have left until my next salary, after all fixed costs?',PAYSLIP_FACTS,False),
+    ('when is my next payday',PAYSLIP_FACTS,False),
+    ('What was my salary in October?',PAYSLIP_FACTS,False),
+    ('Which bills are due in the next 30 days?',CONTRACT_FACTS,False),
+    ('How much do I have left after all bills this month?',CONTRACT_FACTS,False),
+    ('What are the deductions on this payslip?',PAYSLIP_FACTS,True),
+    ('Wie viel muss ich für die Waschmaschine noch zahlen?',CONTRACT_FACTS,True),
 ])
 def test_document_question_detection(question,facts,expected):
     assert a.document_question(question,fact_document(facts) if facts else document())==expected

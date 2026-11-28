@@ -1439,13 +1439,17 @@ async def document_content(reference: str, authorization: str = Header(default="
     return Response(response.content, media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
 
+# Document-specific words only: a general salary, bills or credit question stays with the banking tools.
 DOCUMENT_TOPICS = {
-    "payslip": r"\b(?:salary|pay ?slip|wages?|child allowance|family allowance|kinderzulage|zulagen?|lohn\w*|gehalt|"
-               r"salaire|allocations?|net pay|gross pay|payout|deductions?)\b",
-    "instalment_contract": r"\b(?:washing machine|waschmaschine|instal+ments?|raten?|owe|still (?:have to )?pay|remaining|"
-                           r"loan|credit|kredit\w*|contract|vertrag|ratenvertrag|pay (?:it )?off|repay\w*|early|vorzeitig\w*|"
-                           r"machine a laver|mensualites?|dois encore)\b",
+    "payslip": r"\b(?:pay ?slip|lohnabrechnung|child allowance|family allowance|kinderzulage|zulagen?|"
+               r"allocations?|net pay|gross pay|net salary|gross salary|bruttolohn|nettolohn|deductions?|abzug\w*|abzuge|"
+               r"fiche de (?:paie|salaire))\b",
+    "instalment_contract": r"\b(?:washing machine|waschmaschine|instal+ments?|raten?|ratenvertrag|konsumkredit|"
+                           r"contract|vertrag|pay (?:it )?off|repay\w*|early|vorzeitig\w*|machine a laver|mensualites?)\b",
 }
+# Coverage, horizon and payday questions need the account and scheduled payments, not one document.
+NOT_A_DOCUMENT_QUESTION = (r"\b(?:until|bis|jusqu\w*|cover\w*|bills?|rechnungen|factures|left|available|"
+                           r"next (?:salary|payday|paycheck)|payday|due)\b")
 
 
 def document_question(question: str, document: dict | None) -> bool:
@@ -1454,6 +1458,9 @@ def document_question(question: str, document: dict | None) -> bool:
     if not facts or facts.get("kind") not in DOCUMENT_TOPICS:
         return False
     text = normalised_words(question)
+    if (re.search(NOT_A_DOCUMENT_QUESTION, text) or salary_horizon(question) or salary_lookup_requested(question)) \
+            and not re.search(r"\b(?:this|the|uploaded) (?:document|payslip|contract|pdf)\b", text):
+        return False
     return bool(re.search(DOCUMENT_TOPICS[facts["kind"]], text)
                 or re.search(r"\b(?:this|the|uploaded|my) (?:document|payslip|contract|pdf)\b", text))
 
