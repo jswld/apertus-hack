@@ -6,7 +6,7 @@
 - **Challenge:** "TrustRoom": the customer's own AI space in e-banking
 - **Event:** Hack Apertus, on-site Zurich, 27–28 November 2026
 - **Team:** Aperta: Claudio, Jules, Parian
-- **Demo:** `link to video`
+- **Demo:** https://youtu.be/H8kkQhEeueU
 - **Repository:** https://github.com/jswld/apertus-hack
 
 ## 1. Summary
@@ -233,7 +233,7 @@ checked by hand instead.
   written to `eval/results/`; expected values come from `python eval/expected_from_csv.py`. Two cases save real
   widgets to the demo dashboard.
 - **Tests.** `pytest src/trustroom/tests -q` (Python 3.12).
-- **Version.** Commit `FINAL_COMMIT`. The bank's demo date is fixed at 27 November 2026; the mock bank returns
+- **Version.** Commit `5138976` (final code). The bank's demo date is fixed at 27 November 2026; the mock bank returns
   to its original data when its container restarts.
 
 ## License
