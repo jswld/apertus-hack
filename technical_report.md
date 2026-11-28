@@ -8,27 +8,27 @@ numbers say.
 - **Event:** On-site Zurich
 - **Team:** Aperta — Claudio, Jules, Parian
 - **Demo:** `link to video`
+- **Repository:**[https://github.com/jswld/apertus-hack](https://github.com/jswld/apertus-hack)
 
 ## 1. Summary
 
-The problem, your approach, and the headline result in one paragraph.
+TrustRoom is a customer-facing AI space inside e-banking built for the Hack Apertus Zurich ti&m challenge. It helps customers check upcoming bills against their own bank records, upload a bill without counting it twice, explore a money calendar, and prepare letter drafts—using Apertus v1.5 to select banking tools and write explanations while Python calculates the financial figures. In an automated, code-scored evaluation on persona Daniela Rüegg (19 cases run, 1 skipped) at commit 3ccbdb8, apertus-v1-5-70b passed 11 / 19 (58%) cases (9/11 figures correct, 13/13 traceability links, 0 HTTP errors, median 19.6 s), compared to 2 / 19 (11%) for apertus-v1-5-8b (1/11 figures correct, 2 HTTP errors, median 1.3 s).
 
 ## 2. Architecture
 
-Components, data flow, and where each one runs. Put diagrams in `docs/` and
-reference them here.
+The system runs as a local Docker Compose stack connecting the mock e-banking host, the TrustRoom application, the banking REST API, an offline CPU OCR service, and the Apertus v1.5 inference endpoint:
 
-### Target architecture (mandatory)
+banking-frontend (trustroom-banking-frontend, port 8090): Mock e-banking UI hosting TrustRoom in an iframe (API_URL=http://localhost:8000/api, TRUSTROOM_URL=http://localhost:3000).
 
-State which of the three architectures your project is deployable in, and how
-it meets that constraint:
+example-trustroom (apertus-trustroom:local, built from ../src/trustroom, port 3000): TrustRoom application (FastAPI + Uvicorn) handling chat, document upload, money calendar, and drafts. Calls banking-api directly over REST (http://banking-api:8000/api) and ocr locally (http://ocr:8002), while sending LLM calls to LLM_BASE_URL using LLM_API_KEY loaded from the git-ignored src/trustroom/.env (never committed or sent to the browser).
 
-- **a) On-premise** — on the organisation's own infrastructure, under its own administration.
-- **b) Air-gapped** — with no external network connection at runtime.
-- **c) Sovereign Swiss cloud** — on a cloud platform operated in Switzerland, under Swiss jurisdiction, with Swiss data residency.
+banking-api (ghcr.io/tiziano-schacht-ti8m/trustroom-banking-api:latest, port 8000): Prebuilt mock banking REST API configured with DEMO_TODAY="2026-11-27".
 
-List any external dependencies, and separate build time from runtime.
+ocr (ghcr.io/tiziano-schacht-ti8m/trustroom-ocr@sha256:583fe250bd056797ce87851af21851708f443291acae3c708ec7804d44bd1bda, port 8002): Pinned offline CPU OCR service running Docling + Tesseract for printed text.
 
+mcp-server (ghcr.io/tiziano-schacht-ti8m/trustroom-mcp-server:latest, port 8001): Unchanged starter example; unused by the TrustRoom application.
+
+Apertus LLM endpoint: Hosted on CSCS and reached via the OpenAI-compatible Keera gateway ([https://gateway.keera.ch/api/v1](https://gateway.keera.ch/api/v1)).
 ## 3. Use of Apertus
 
 - **Model:** `e.g. swiss-ai/Apertus-v1.5-8B`
