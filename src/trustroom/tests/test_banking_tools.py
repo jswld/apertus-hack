@@ -123,6 +123,32 @@ def test_widget_result_is_bound_to_token_and_real_post(monkeypatch):
     assert saved['widget_id'] == 'W1'
     assert posted[0][1] == '/dashboards/DASH-A/widgets'
     assert posted[0][2]['custom']['spec']['rows'][0]['amount'] == 12.3
+    # Full width so table columns are not cut off; dates shown as dates, not hyphenated text.
+    assert posted[0][2]['position'] == {'col': 0, 'row': 0, 'width': 3, 'height': 1}
+    assert posted[0][2]['custom']['spec']['columns'][0]['format'] == 'date'
+
+
+def test_widget_goes_below_existing_widgets_or_keeps_default_placement(monkeypatch):
+    items = [{'date': f'2026-12-{d:02d}', 'payee': 'P', 'amount_chf': '1.00', 'source_id': f'S{d}'} for d in range(1, 9)]
+    result = banking.remember('alice', {'kind': 'upcoming', 'title': 'Bills', 'items': items})
+    posted, layout = [], {'widgets': [{'position': {'col': 0, 'row': 0, 'width': 1, 'height': 1}},
+                                      {'position': {'col': 1, 'row': 1, 'width': 2, 'height': 2}}, {'type': 'no position'}]}
+    async def get(token, path, params=None):
+        if path == '/dashboards':
+            return {'items': [{'id': 'DASH-A', 'is_default': True}]}
+        if layout is None:
+            raise banking.httpx.ConnectError('down')
+        return layout
+    async def post(token, path, data):
+        posted.append(data)
+        return {'id': 'W1'}
+    monkeypatch.setattr(banking, 'bank_get', get)
+    monkeypatch.setattr(banking, 'bank_post', post)
+    run(banking.save_widget('alice', result['analysis_id']))
+    assert posted[-1]['position'] == {'col': 0, 'row': 3, 'width': 3, 'height': 2}  # 8 rows: two grid rows
+    layout = None
+    run(banking.save_widget('alice', result['analysis_id']))
+    assert 'position' not in posted[-1]
 
 
 def test_tool_cannot_override_token_or_invoke_unknown_function():
@@ -701,6 +727,7 @@ def test_skipped_selection_defaults_to_all_only_for_broad_historical_queries(mon
         if path=='/system/info': return {'today':'2026-11-27'}
         if path=='/standing-orders': return {'items':[]}
         if path=='/dashboards': return {'items':[{'id':'D1','is_default':True}]}
+        if path=='/dashboards/D1': return {'widgets':[]}  # layout read to place the widget
         assert path=='/bookings'
         return {'items':rows,'total':2}
     async def plan(history,context):
