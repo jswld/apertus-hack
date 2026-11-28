@@ -135,8 +135,10 @@ function renderDocument(d){
  const match=(d.candidates||[]).find(c=>c.payment_id===d.payment_id);
  const due=match?.due_date||f.due_date;
  node("p",d.status==="matched"?`Already scheduled as ${d.payment_id} (${f.currency} ${chf(f.amount)}, due ${due?.slice(8,10)}.${due?.slice(5,7)}), no need to pay again`:
-  d.status==="new"?"Not in your scheduled payments yet. No payment was created.":"Possible matches need your confirmation before coverage can include this bill.",card,"notice");
- table(card,["Field","Extracted value"],Object.entries(f).map(([k,v])=>[k,v??"Not identified"]));
+  d.status==="new"?"Not in your scheduled payments yet. No payment was created.":
+  d.status==="not_a_bill"?"Not a bill: this looks like a payslip, contract or statement. It was not compared with your payments.":
+  "Possible matches need your confirmation before coverage can include this bill.",card,"notice");
+ if(d.status!=="not_a_bill")table(card,["Field","Extracted value"],Object.entries(f).map(([k,v])=>[k,v??"Not identified"]));
  for(const candidate of d.candidates||[]){node("p",`${candidate.payment_id} · ${candidate.creditor} · ${candidate.currency} ${chf(candidate.amount)} · ${candidate.due_date}`,card);source(card,"/payments?tab=pending",candidate.payment_id)}
  node("p",d.reason,card);documentLink(card,d.content_path,"Open document",d.filename);
  if(["matched","new"].includes(d.status))offerDraft(card,d,"instalment_request");
@@ -151,7 +153,7 @@ async function uploadPDF(file){
   const body=await readChatStream(response,step=>{if(token===context?.access_token)receipt.update(step)});
   if(token!==context?.access_token)return;
   documentAnalysisId=body.document_analysis_id;lastAnalysisId=null;renderDocument(body.document);receipt.finish(body.receipt);
-  $("status").textContent="Document checked. You can ask about your bills including this letter.";
+  $("status").textContent=body.document?.status==="not_a_bill"?"Document read. It is not a bill, so your bills are unchanged.":"Document checked. You can ask about your bills including this letter.";
  }catch(error){if(token===context?.access_token){show("error",error.message);receipt.finish(error.receipt,true)}}
  finally{activeRequest=null;pending=false;$("attach").disabled=!context?.access_token;$("question").disabled=!context?.access_token;$("pdf").value=""}
 }

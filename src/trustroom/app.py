@@ -1317,6 +1317,10 @@ async def document_content(reference: str, authorization: str = Header(default="
 def apply_document_to_coverage(result: dict, document: dict) -> dict:
     fields = document["fields"]
     result["document_context"] = {k: document.get(k) for k in ("status", "payment_id", "fields", "content_path")}
+    if document["status"] == "not_a_bill":
+        # A payslip, contract or statement adds no bill: coverage stays as the bank lists it.
+        result["note"] += " The uploaded document is not a bill, so nothing was added to your bills."
+        return result
     if document["status"] == "matched":
         if (fields.get("due_date") and result["from_date"] <= fields["due_date"] <= result["to_date"]
                 and not any(i["source_id"] == document["payment_id"] for i in result["items"])):
