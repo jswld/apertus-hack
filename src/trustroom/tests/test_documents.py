@@ -366,6 +366,147 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 await documents.analyse_document(*args)
 
 
+# OCR text as produced by the supplied OCR service for Daniela's sample documents (shortened).
+PAYSLIP_MD = """## Lohnabrechnung November 2026
+
+Abrechnungsperiode
+
+01.11.2026 - 30.11.2026
+
+Rüegg Daniela Auszahlungsdatum
+
+25.11.2026
+
+| Lohnart                                                | Basis    | Ansatz   | Betrag CHF   | Jan-Nov CHF   |
+|--------------------------------------------------------|----------|----------|--------------|---------------|
+| 1000 Monatslohn                                        |          |          | 3'120.00     | 34'320.00     |
+| Bruttolohn                                             |          |          | 3'120.00     | 34'320.00     |
+| Abzüge Arbeitnehmer                                    | Basis    | Ansatz   | Betrag CHF   | Jan-Nov CHF   |
+| 5010 AHV/IV/EO                                         | 3'120.00 | 5.30 %   | -165.36      | -1'818.96     |
+| Total Abzüge                                           |          |          | -332.88      | -3'661.68     |
+| Nettolohn                                              |          |          | 2'787.12     | 30'658.32     |
+| 3000 Kinderzulage (Familienausgleichskasse, Kanton ZH) |          |          | 215.00       | 2'365.00      |
+| Auszahlung                                             |          |          | 3'002.12     | 33'023.32     |
+"""
+CONTRACT_MD = """## Konsumkreditvertrag (Teilzahlungsvertrag) Nr. RW-2025-48817
+
+Objekt Waschmaschine 8 kg, Energieeffizienz A, inkl. Lieferung und Installation
+
+|                                                  | CHF      |
+|--------------------------------------------------|----------|
+| Barzahlungspreis                                 | 1'845.00 |
+| Anzahlung (bezahlt am 22.03.2025 mit Debitkarte) | -150.00  |
+| Nettokreditbetrag                                | 1'695.00 |
+| Anzahl Monatsraten                               | 24       |
+| Monatsrate                                       | 77.80    |
+| Gesamtbetrag der Raten                           | 1'867.20 |
+| Gesamtkosten des Kredits (Zinsen)                | 172.20   |
+
+Die Raten werden monatlich per Lastschrift (LSV) am 5. des Monats belastet, erstmals am 05.04.2025, letztmals am 05.03.2027.
+
+Vorzeitige Rückzahlung: Der Kredit kann jederzeit ganz oder teilweise vorzeitig zurückbezahlt werden. Die auf die nicht beanspruchte Kreditdauer entfallenden Zinsen werden erlassen (Art. 17 KKG).
+"""
+
+
+class FactTests(unittest.IsolatedAsyncioTestCase):
+    """Payslips and instalment contracts: figures read from OCR text, compared with the bank in code."""
+
+    def test_payslip_figures_are_read_from_the_table(self):
+        facts = documents.read_document_facts(PAYSLIP_MD)
+        self.assertEqual(facts["kind"], "payslip")
+        self.assertEqual((facts["period_from"], facts["period_to"], facts["payout_date"]), ("2026-11-01", "2026-11-30", "2026-11-25"))
+        self.assertEqual([str(facts[k]) for k in ("gross_chf", "deductions_chf", "net_chf", "child_allowance_chf", "payout_chf")],
+                         ["3120.00", "-332.88", "2787.12", "215.00", "3002.12"])
+        self.assertTrue(facts["child_allowance_included"] and facts["payout_consistent"])
+
+    def test_payslip_without_allowance_or_inconsistent_payout_is_flagged(self):
+        facts = documents.read_document_facts(PAYSLIP_MD.replace("| 3000 Kinderzulage (Familienausgleichskasse, Kanton ZH) |          |          | 215.00       | 2'365.00      |\n", ""))
+        self.assertFalse(facts["child_allowance_included"])
+        self.assertFalse(facts["payout_consistent"])
+
+    def test_contract_figures_and_clause_are_read(self):
+        facts = documents.read_document_facts(CONTRACT_MD)
+        self.assertEqual(facts["kind"], "instalment_contract")
+        self.assertEqual(facts["contract_number"], "RW-2025-48817")
+        self.assertTrue(facts["financed_object"].startswith("Waschmaschine 8 kg"))
+        self.assertEqual(facts["instalments_total"], 24)
+        self.assertEqual([str(facts[k]) for k in ("monthly_rate_chf", "total_of_instalments_chf", "net_credit_chf", "credit_cost_chf")],
+                         ["77.80", "1867.20", "1695.00", "172.20"])
+        self.assertEqual((facts["first_due"], facts["last_due"]), ("2025-04-05", "2027-03-05"))
+        self.assertTrue(facts["plan_consistent"] and facts["early_repayment_clause"])
+
+    def test_bills_and_unknown_documents_are_not_read_as_facts(self):
+        self.assertIsNone(documents.read_document_facts(MARKDOWN))
+        self.assertIsNone(documents.read_document_facts("## Mietvertrag\n\n| Miete | CHF |\n| Monatsmiete | 1'640.00 |"))
+
+    async def compare(self, facts, bookings, upcoming):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.headers["Authorization"], f"Bearer {TOKEN}")
+            if request.url.path.endswith("system/info"):
+                return httpx.Response(200, json={"today": "2026-11-27"})
+            if request.url.path.endswith("upcoming-payments"):
+                return httpx.Response(200, json={"items": upcoming})
+            offset, limit = int(request.url.params["offset"]), int(request.url.params["limit"])
+            return httpx.Response(200, json={"items": bookings[offset:offset + limit], "total": len(bookings)})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            result = await documents.compare_facts_with_bank(http, "http://bank.test/api", {"Authorization": f"Bearer {TOKEN}"}, facts)
+        return result, seen
+
+    async def test_payslip_payout_matches_the_salary_booking(self):
+        bookings = [{"booking_id": "BK-1", "booking_date": "2026-11-24", "amount": 45.0, "booking_text": "Refund"},
+                    {"booking_id": "BK-01846", "booking_date": "2026-11-25", "amount": 3002.12,
+                     "booking_text": "Gutschrift Lohn November 2026 inkl. Kinderzulage"}]
+        facts, seen = await self.compare(documents.read_document_facts(PAYSLIP_MD), bookings, [])
+        self.assertEqual(facts["salary_booking"]["booking_id"], "BK-01846")
+        self.assertEqual(facts["salary_booking"]["source_path"], "/movements?ids=BK-01846")
+        self.assertTrue(facts["payout_matches_booking"])
+        self.assertEqual(seen[0].url.params["direction"], "credit")
+
+    async def test_payslip_without_matching_booking_says_so(self):
+        facts, _ = await self.compare(documents.read_document_facts(PAYSLIP_MD), [], [])
+        self.assertIsNone(facts["salary_booking"])
+        self.assertFalse(facts["payout_matches_booking"])
+
+    async def test_contract_counts_paid_and_remaining_instalments_in_code(self):
+        paid = [{"booking_id": f"BK-{i:03d}", "booking_date": f"2026-{i:02d}-05" if i <= 11 else f"2025-{i - 11 + 3:02d}-05",
+                 "amount": -77.8, "booking_text": f"Lastschrift Ratenwerk Finanz AG, Ratenvertrag RW-2025-48817, Rate {i}/24",
+                 "counterparty_name": "Ratenwerk Finanz AG"} for i in range(1, 21)]
+        other = {"booking_id": "BK-X", "booking_date": "2026-10-05", "amount": -50.0, "booking_text": "Ratenvertrag RW-2099-1"}
+        upcoming = [{"due_date": "2027-01-05", "description": "Ratenvertrag RW-2025-48817, Rate 22/24", "source_id": "PAY-0246", "amount": 77.8, "amount_chf": 77.8},
+                    {"due_date": "2026-12-07", "description": "Ratenvertrag RW-2025-48817, Rate 21/24", "source_id": "PAY-0245", "amount": 77.8, "amount_chf": 77.8},
+                    {"due_date": "2026-12-10", "description": "Hort", "source_id": "PAY-0249", "amount": 348.0}]
+        facts, seen = await self.compare(documents.read_document_facts(CONTRACT_MD), paid + [other], upcoming)
+        self.assertEqual((facts["paid_count"], str(facts["paid_chf"])), (20, "1556.00"))
+        self.assertEqual((facts["remaining_count"], str(facts["remaining_chf"])), (4, "311.20"))
+        self.assertEqual(facts["lender"], "Ratenwerk Finanz AG")
+        self.assertEqual([u["source_id"] for u in facts["upcoming"]], ["PAY-0245", "PAY-0246"])
+        self.assertEqual(facts["next_instalment_label"], "21/24")
+        self.assertTrue(facts["count_consistent"])
+        self.assertEqual(len(facts["paid_booking_ids"]), 20)
+        self.assertTrue(all(r.url.params["q"] == "RW-2025-48817" for r in seen if r.url.path.endswith("bookings")))
+
+    async def test_contract_with_contradicting_bank_label_is_flagged(self):
+        upcoming = [{"due_date": "2026-12-07", "description": "Ratenvertrag RW-2025-48817, Rate 23/24", "source_id": "PAY-0245", "amount": 77.8}]
+        facts, _ = await self.compare(documents.read_document_facts(CONTRACT_MD), [], upcoming)
+        self.assertEqual((facts["paid_count"], facts["remaining_count"]), (0, 24))
+        self.assertFalse(facts["count_consistent"])
+
+    async def test_pipeline_returns_facts_for_a_recognised_payslip(self):
+        async def fake_compare(http, api, headers, facts):
+            return {**facts, "salary_booking": None, "payout_matches_booking": False}
+        with patch.object(documents, "read_document_facts", return_value=documents.read_document_facts(PAYSLIP_MD)), \
+                patch.object(documents, "compare_facts_with_bank", side_effect=fake_compare):
+            result, _ = await PipelineTests.run_pipeline(self, content=json.dumps({"document_type": "other", "fields": GOOD}))
+        self.assertEqual(result["status"], "not_a_bill")
+        self.assertEqual(result["facts"]["kind"], "payslip")
+        self.assertEqual(result["facts"]["child_allowance_chf"], "215.00")  # two-decimal string, as elsewhere
+        self.assertEqual(result["reason"], documents.FACTS_REASON["payslip"])
+
+
 async def live_demo(output):
     from dotenv import load_dotenv
 

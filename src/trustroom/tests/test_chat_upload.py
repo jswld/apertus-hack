@@ -98,6 +98,65 @@ def test_non_bill_document_leaves_coverage_unchanged():
     assert 'not a bill' in result['note'] and result['document_context']['status']=='not_a_bill'
 
 
+PAYSLIP_FACTS={'kind':'payslip','period_from':'2026-11-01','period_to':'2026-11-30','payout_date':'2026-11-25',
+    'gross_chf':'3120.00','deductions_chf':'-332.88','net_chf':'2787.12','child_allowance_chf':'215.00','payout_chf':'3002.12',
+    'child_allowance_included':True,'payout_consistent':True,'payout_matches_booking':True,
+    'salary_booking':{'booking_id':'BK-01846','date':'2026-11-25','amount_chf':'3002.12','text':'Lohn','source_path':'/movements?ids=BK-01846'}}
+CONTRACT_FACTS={'kind':'instalment_contract','contract_number':'RW-2025-48817','lender':'Ratenwerk Finanz AG','instalments_total':24,
+    'monthly_rate_chf':'77.80','total_of_instalments_chf':'1867.20','net_credit_chf':'1695.00','credit_cost_chf':'172.20',
+    'first_due':'2025-04-05','last_due':'2027-03-05','early_repayment_clause':True,'plan_consistent':True,
+    'paid_count':20,'paid_chf':'1556.00','paid_booking_ids':['BK-1'],'paid_source_path':'/movements?ids=BK-1','last_paid_date':'2026-11-05',
+    'upcoming':[{'date':'2026-12-07','description':'Ratenvertrag RW-2025-48817, Rate 21/24','source_id':'PAY-0245','amount_chf':'77.80'}],
+    'upcoming_source_path':'/payments?tab=pending','remaining_count':4,'remaining_chf':'311.20','next_instalment_label':'21/24','count_consistent':True}
+
+
+def fact_document(facts):
+    d=document('not_a_bill');d.update(fields=dict.fromkeys(d['fields']),facts=facts,document_type='other');return d
+
+
+@pytest.mark.parametrize('question,facts,expected',[
+    ('Is the child allowance included in my salary?',PAYSLIP_FACTS,True),
+    ('Ist die Kinderzulage im Lohn enthalten?',PAYSLIP_FACTS,True),
+    ('How much do I still owe on my washing machine?',CONTRACT_FACTS,True),
+    ('Can I pay it off early?',CONTRACT_FACTS,True),
+    ('Show my monthly spending as a chart.',PAYSLIP_FACTS,False),
+    ('Will my private account cover my bills until 23 December?',CONTRACT_FACTS,False),
+    ('Is the child allowance included in my salary?',None,False),
+])
+def test_document_question_detection(question,facts,expected):
+    assert a.document_question(question,fact_document(facts) if facts else document())==expected
+
+
+def ask_about_document(configured,monkeypatch,facts,question,model_reply):
+    d=a.remember('owner',fact_document(facts));seen={}
+    async def plan(*args):raise AssertionError('document questions need no period planning')
+    async def complete(messages,tools):
+        seen.update(prompt=messages[0]['content'],tools=tools);return SimpleNamespace(content=model_reply,tool_calls=None)
+    monkeypatch.setattr(a,'plan_timeframe',plan);monkeypatch.setattr(a,'complete',complete)
+    response=configured.post('/api/chat',json={'messages':[{'role':'user','content':question}],
+        'context':{'access_token':'owner'},'document_analysis_id':d['analysis_id']})
+    assert response.status_code==200
+    return response.json(),seen
+
+
+def test_payslip_question_is_answered_from_verified_facts(configured,monkeypatch):
+    data,seen=ask_about_document(configured,monkeypatch,PAYSLIP_FACTS,'Is the child allowance included in my salary?',
+        'Yes. Your child allowance of CHF 215.00 is included: net CHF 2,787.12 plus the allowance gives the payout of CHF 3,002.12, booked on 25.11.')
+    assert data['reply_grounded'] and 'CHF 215.00' in data['reply']
+    card=data['results'][0];assert card['kind']=='document_facts' and card['facts']['salary_booking']['booking_id']=='BK-01846'
+    assert seen['tools']==[] and '"child_allowance_chf": "215.00"' in seen['prompt'] and 'PRIVATE OCR' not in seen['prompt']
+    assert 'owner' not in seen['prompt']
+
+
+def test_contract_question_keeps_code_arithmetic_and_rejects_invented_amounts(configured,monkeypatch):
+    data,_=ask_about_document(configured,monkeypatch,CONTRACT_FACTS,'How much do I still owe on my washing machine?',
+        'You still have 4 instalments of CHF 77.80 to pay, CHF 311.20 in total; 20 of 24 are paid.')
+    assert data['reply_grounded'] and data['results'][0]['facts']['remaining_chf']=='311.20'
+    data,_=ask_about_document(configured,monkeypatch,CONTRACT_FACTS,'How much do I still owe on my washing machine?',
+        'You still owe about CHF 300.00.')
+    assert not data['reply_grounded'] and '300' not in data['reply'] and data['results'][0]['kind']=='document_facts'
+
+
 def test_new_bill_outside_horizon_not_added():
     d=document('new');d['fields']['due_date']='2027-01-01'
     result=a.apply_document_to_coverage(coverage(),d)
