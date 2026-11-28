@@ -19,7 +19,7 @@ verified results is rejected before the customer sees it. Demo customer: Daniela
 tight budget (fictitious data, bank demo date 2026-11-27). Example: she uploads a dentist reminder; TrustRoom
 recognises it as the payment already scheduled (`PAY-0244`, CHF 440.00) instead of counting it twice, and
 answers that her CHF 3,075.16 covers the 8 bills until her next salary (CHF 2,950.20) with CHF 124.96 left
-before everyday spending. Evaluation on the final code: EVAL_HEADLINE.
+before everyday spending. Evaluation on the final code: 16 of 19 code-scored cases pass with Apertus 70B, with 11/11 figures correct and source links on every figure result (the 8B passed 2/19 on our first version).
 
 ## 2. Architecture
 
@@ -130,9 +130,9 @@ self-hosted Apertus endpoint:
 | Docling layout | `docling-project/docling-layout-heron`, rev `8f39ad3c` | PDF layout in the supplied OCR service | runtime |
 | Docling TableFormer | `docling-project/docling-models`, rev `fc0f2d45` (accurate) | table structure in the OCR service | runtime |
 | Tesseract OCR | 5.5.0, deu/fra/ita/eng traineddata `1:4.1.0-2` | text recognition (Docling 2.150.0) | runtime |
-| Claude Opus 5.5 | `claude-opus-5-5`, via Claude Code | coding and code review | development only |
-| GPT-6.1 Sol | via OpenAI Codex `[ID TO CONFIRM]` | coding | development only |
-| Google Gemini | `[VERSION TO CONFIRM]` | coding assistant for the drafts module | development only |
+| Anthropic Claude | via Claude Code | coding and code review | development only |
+| OpenAI Codex | via the Codex app | coding | development only |
+| Google Gemini | via the Gemini app | coding assistant for the drafts module | development only |
 
 No closed or proprietary model is called at runtime. Evaluation is scored by code, without an LLM judge.
 
@@ -157,14 +157,20 @@ from the seed CSVs and three checked by hand; scoring in code (figures in the re
 links, reply keywords, time). The case set was written before the fixes and some fixes targeted failing cases,
 so it is not a held-out benchmark.
 
-| | 70B, first version (`3ccbdb8`, 27.11) | 8B, first version (`3ccbdb8`) | 70B, final (`EVAL_COMMIT`, 28.11) |
+| | 70B, first version (`3ccbdb8`, 27.11) | 8B, first version (`3ccbdb8`) | 70B, final (`bb9476b`, 28.11) |
 |---|---|---|---|
-| Cases passed | 11 / 19 | 2 / 19 | EVAL_PASS |
-| Figures correct | 9 / 11 | 1 / 11 | EVAL_FIG |
-| Source links on figures | 13 / 13 | 7 / 7 | EVAL_LINKS |
-| Median time | 19.6 s | 1.3 s | EVAL_MEDIAN |
+| Cases passed | 11 / 19 | 2 / 19 | **16 / 19** |
+| Figures correct | 9 / 11 | 1 / 11 | 11 / 11 |
+| Source links on figures | 13 / 13 | 7 / 7 | 14 / 14 |
+| Median time | 19.6 s | 1.3 s | 14.3 s (max 32.9 s) |
 
-EVAL_FAILS
+Final-run failures, honestly classified: **B1** and **V1** ("until my next salary" / "until payday") now get
+the intended answer, "Your salary usually arrives between days 23 and 25 … Should I use 23.12.2026?", with the
+salary bookings attached; the scorer expects a clarification without a result card, so both count as failures.
+**F3** (French chart) has correct figures, chart and links, but the French sentence failed the grounding check
+and was replaced by a generic French fallback. The four guardrail cases (G1–G4: advice, prompt injection, a
+loan, another customer's data) pass and are answered by code rules before any model call. C1 (upload) is not
+covered by the runner; the upload was checked live instead (below). Run 28.11.2026, 10:59–11:03, one run.
 
 **Other measurements** (single runs on the shared gateway, not benchmarks):
 - **Bills:** 8 bills (1 supplied, 7 synthetic) and 12 supplied non-bills: fields 70B 54/56 (it filled two absent
