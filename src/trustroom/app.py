@@ -5,6 +5,7 @@ and widget payloads are generated here from the authenticated banking API.
 """
 
 import asyncio
+import calendar
 from contextlib import suppress
 import hashlib
 import inspect
@@ -192,8 +193,8 @@ def relative_month_count(question: str) -> int | None:
 
 def reply_language(question: str) -> str:
     words = normalised_words(question)
-    french = len(re.findall(r"\b(?:montre|affiche|depenses?|graphique|mois|mes|mon|epargne|retraits?|combien|est|arrive|recu)\b", words))
-    german = len(re.findall(r"\b(?:zeige|zeig|ausgaben|diagramm|grafik|monate[n]?|meine?[nmr]?|sparkonto|notgroschen|wie|oft|habe|wurde|eingegangen)\b", words))
+    french = len(re.findall(r"\b(?:montre|affiche|depenses?|graphique|mois|mes|mon|epargne|retraits?|combien|est|arrive|recu|quand|salaire)\b", words))
+    german = len(re.findall(r"\b(?:zeige|zeig|ausgaben|diagramm|grafik|monate[n]?|meine?[nmr]?|sparkonto|notgroschen|wie|oft|habe|wurde|eingegangen|wann|kommt|lohn|gehalt)\b", words))
     return "fr" if french > german else "de" if german else "en"
 
 
@@ -256,13 +257,65 @@ def explicit_dates(text: str, today: date, future: bool = False) -> list[date]:
                 raise HTTPException(422, "That calendar date is invalid. Please give a valid date.") from error
             found.append((match.start(), value))
             spans.append(match.span())
+    # Calendar month ends are dates supplied by the customer, not personal-event estimates.
+    relative = r"\b(?:end of (?:the )?(this|next) month|ende\s+(?:(diesen?|dieses|nachsten?|naechsten?)\s+)?monats?|fin (?:de ce|du) mois(?:\s+(prochain))?)\b"
+    for match in re.finditer(relative, text):
+        next_month = bool(re.search(r"next|nachst|naechst|prochain", match[0]))
+        serial = today.year * 12 + today.month - 1 + int(next_month)
+        year, month = serial // 12, serial % 12 + 1
+        found.append((match.start(), date(year, month, calendar.monthrange(year, month)[1])))
+    named_end = r"\b(?:end of (?:the )?|ende\s+(?:des\s+)?|fin\s+(?:de\s+)?)(" + "|".join(sorted(MONTH_NAMES, key=len, reverse=True)) + r")\b(?:\s+(20\d{2}))?"
+    for match in re.finditer(named_end, text):
+        month, year = MONTH_NAMES[match[1]], int(match[2]) if match[2] else today.year
+        value = date(year, month, calendar.monthrange(year, month)[1])
+        if not match[2] and value < today:
+            year += 1
+            value = date(year, month, calendar.monthrange(year, month)[1])
+        found.append((match.start(), value))
     return [value for _, value in sorted(found)]
 
 
+def salary_lookup_requested(text: str) -> bool:
+    text = normalised_words(text)
+    return bool(re.search(r"\b(?:salary|payday|paycheck|wages?|gehalt|lohn|salaire|paie)\b", text)
+                and re.search(r"\b(?:when|wann|quand)\b", text)
+                and re.search(r"\b(?:next|will|nachst\w*|naechst\w*|prochain\w*)\b", text)
+                and not re.search(r"\b(?:until|through|bis|jusqu)\b", text))
+
+
 def salary_horizon(text: str) -> bool:
+    if salary_lookup_requested(text):
+        return False
     text = normalised_words(text)
     salary = r"\b(?:salary|payday|paycheck|wages?|gehalt|lohn|salaire|paie)\b"
     return bool(re.search(salary, text) and re.search(r"\b(?:next|until|by|through|bis|nachste\w*|prochain\w*|jusqu)\b", text))
+
+
+def confirmed_proposal(history: list[Message], today: date) -> date | None:
+    """Only an immediate affirmative reply to a single proposed salary date consents."""
+    if len(history) < 2 or history[-2].role != "assistant":
+        return None
+    answer, proposal = normalised_words(history[-1].content).strip(), history[-2].content
+    if not re.fullmatch(r"(?:yes|ja|oui|ok|okay)(?:[,.!\s]*(?:please|bitte|merci))?[.!\s]*", answer):
+        return None
+    if not ("?" in proposal and re.search(r"\b(?:use|verwenden|utiliser)\b", normalised_words(proposal))
+            and re.search(r"\b(?:salary|payday|gehalt|lohn|salaire)\b", normalised_words(proposal))):
+        return None
+    dates = explicit_dates(proposal, today, future=True)
+    return dates[0] if len(dates) == 1 and dates[0] >= today else None
+
+
+def date_followup_question(history: list[Message], today: date) -> str | None:
+    if len(history) < 3 or history[-2].role != "assistant" or len(history[-1].content.split()) > 8:
+        return None
+    question = normalised_words(history[-2].content)
+    date_question = "?" in question and re.search(r"\b(?:date|when|datum|wann|quand|use|verwenden|utiliser)\b", question)
+    original = next((m.content for m in reversed(history[:-2]) if m.role == "user"), None)
+    estimate_followup = (original and salary_lookup_requested(original)
+        and re.search(r"estimate|schatz|estimation", question))
+    if (date_question or estimate_followup) and (explicit_dates(history[-1].content, today, future=True) or confirmed_proposal(history, today)):
+        return original
+    return None
 
 
 def clarification_question(question: str, proposed: str = "") -> str:
@@ -280,13 +333,17 @@ def constrain_timeframe(plan: TimeframePlan, history: list[Message], context: di
     if not question:
         return plan
     today = date.fromisoformat(context["today"])
-    date_followup = (len(history) >= 2 and history[-2].role == "assistant" and len(question.split()) <= 5
-                     and re.search(r"\b(?:date|when)\b", normalised_words(history[-2].content)))
+    date_followup = date_followup_question(history, today)
     future = plan.kind == "future_period" or plan.needs_date or bool(date_followup) or bool(re.search(
         r"\b(?:until|by|through|bis|jusqu)\b", normalised_words(question)))
     dates = explicit_dates(question, today, future=future)
+    if not dates and (confirmed := confirmed_proposal(history, today)):
+        dates = [confirmed]
     plan = plan.model_copy()
-    if dates:
+    if salary_lookup_requested(question) and not date_followup:
+        plan.kind, plan.needs_date, plan.requires_subset = "mixed_or_other", False, False
+        plan.from_date = plan.to_date = plan.question = ""
+    elif dates:
         plan.needs_date, plan.question, plan.to_date = False, "", dates[-1].isoformat()
         if future:
             plan.kind, plan.requires_subset = "future_period", False
@@ -317,8 +374,13 @@ def constrain_timeframe(plan: TimeframePlan, history: list[Message], context: di
             message = history[index]
             if message.role != "user":
                 continue
+            if (accepted := confirmed_proposal(history[:index + 1], today)):
+                confirmed = accepted
+                break
             linked = re.search(r"\b(?:salary|payday|paycheck|gehalt|lohn|salaire|paie)\b", normalised_words(message.content))
-            linked = linked or (index > 0 and history[index - 1].role == "assistant" and salary_horizon(history[index - 1].content))
+            linked = linked or (index > 0 and history[index - 1].role == "assistant"
+                and "?" in history[index - 1].content and re.search(
+                    r"\b(?:salary|payday|paycheck|gehalt|lohn|salaire|paie)\b", normalised_words(history[index - 1].content)))
             if not linked:
                 continue
             try:
@@ -516,6 +578,49 @@ async def get_transactions(token: str, from_date: str, to_date: str, account_id:
               "items": items, "excluded_internal_transfers": exclude_internal_transfers,
               "note": "Gross expenses include cash withdrawals as outflows, not itemised cash purchases. Credits/refunds are separate. Purchase channel is not recorded."}
     return remember(token, result)
+
+
+async def salary_history(token: str, today: date, trace) -> dict:
+    """Compute a monthly estimate from API salary credits, never from seed files."""
+    serial = today.year * 12 + today.month - 1 - 5
+    arguments = {"from_date": date(serial // 12, serial % 12 + 1, 1).isoformat(),
+                 "to_date": today.isoformat(), "direction": "credit"}
+    candidates = await traced_tool("get_transactions", arguments, token, trace)
+    rows = [r for r in candidates["items"] if r["transaction_type"] == "salary"
+            and Decimal(r["amount_chf"]) > 0]
+    result = await traced_tool("present_result", {"selection": "subset"}, token, trace,
+        present_result(token, candidates["analysis_id"], "subset", [r["booking_id"] for r in rows], ""))
+    result["title"] = "Salary bookings"
+    result["salary_estimate"] = None
+    # Multiple streams or too little history do not establish a monthly payday.
+    streams = {(r["account_id"], r["counterparty"]) for r in rows}
+    if len(streams) == 1 and len({r["date"][:7] for r in rows}) >= 2:
+        days = [date.fromisoformat(r["date"]).day for r in rows]
+        latest = max(r["date"] for r in rows)
+        last = date.fromisoformat(latest)
+        serial = last.year * 12 + last.month  # Following monthly cycle.
+        while True:
+            year, month = serial // 12, serial % 12 + 1
+            end_day = calendar.monthrange(year, month)[1]
+            low, high = date(year, month, min(min(days), end_day)), date(year, month, min(max(days), end_day))
+            if high >= today:
+                break
+            serial += 1
+        result["salary_estimate"] = {"observed_day_min": min(days), "observed_day_max": max(days),
+            "last_booking_date": latest, "estimated_from_date": max(low, today).isoformat(),
+            "estimated_to_date": high.isoformat(), "confirmed": False,
+            "basis": "Monthly estimate from past salary credits, not a confirmed payroll date or received income."}
+    return result
+
+
+def salary_confirmation(question: str, estimate: dict) -> str:
+    low, high = estimate["observed_day_min"], estimate["observed_day_max"]
+    proposed = date.fromisoformat(estimate["estimated_from_date"]).strftime("%d.%m.%Y")
+    return {
+        "en": f"Your salary usually arrives between days {low} and {high}, based on past bookings, not a confirmed payroll date. Should I use {proposed}?",
+        "de": f"Dein Lohn kommt laut bisherigen Buchungen meist zwischen dem {low}. und {high}. des Monats. Das ist eine Schätzung, kein bestätigter Zahltag. Soll ich {proposed} verwenden?",
+        "fr": f"Selon les écritures passées, ton salaire arrive habituellement entre le {low} et le {high} du mois. C’est une estimation, pas une date confirmée. Dois-je utiliser le {proposed} ?",
+    }[reply_language(question)]
 
 
 def select_account_id(accounts: list[dict], selector: str) -> str:
@@ -959,7 +1064,7 @@ def repair_request(question: str, results: list[dict], draft: str) -> list[dict]
     """Fresh prose-only request: no conversation/tool replay or authentication context."""
     keys = ("kind", "title", "from_date", "to_date", "account_id", "count", "selection", "display",
             "current_balance_chf", "debit_chf", "credit_chf", "net_chf", "total_chf", "remaining_chf",
-            "listed_bills_covered", "document_context", "requested_count", "same_day_ties_included", "direction", "excluded_internal_transfers", "note")
+            "listed_bills_covered", "document_context", "requested_count", "same_day_ties_included", "direction", "excluded_internal_transfers", "salary_estimate", "note")
     summaries = []
     for result in results:
         summary = {k: result[k] for k in keys if k in result}
@@ -1400,6 +1505,18 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     # Widget-intent detection is unchanged; the separate planning step resolves
     # time constraints for read requests, not consent for dashboard writes.
     timeframe = None if wants_widget else await traced_plan(request.messages, context, trace)
+    today = date.fromisoformat(info["today"])
+    original_question = date_followup_question(request.messages, today)
+    if original_question:
+        # Give Apertus the linked task explicitly, even if it ignores earlier turns.
+        last_question = original_question + "\nCustomer's date response: " + last_question
+    salary_result = None
+    salary_lookup = salary_lookup_requested(original_question or last_question)
+    if salary_lookup or (timeframe and timeframe.needs_date and salary_horizon(last_question)):
+        salary_result = await salary_history(token, today, trace)
+    if timeframe and timeframe.needs_date and salary_result and salary_result["salary_estimate"]:
+        question = salary_confirmation(last_question, salary_result["salary_estimate"])
+        return finish_chat(start, question, [salary_result], ["get_transactions", "present_result"], salary_result)
     if timeframe and timeframe.needs_date:
         question = clarification_question(last_question, timeframe.question)
         question, valid = grounded_reply(question, [])
@@ -1441,6 +1558,26 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     if timeframe:
         prompt += "\nResolved current request time constraint: " + timeframe.model_dump_json()
         prompt += "\nUse these exact bounds for the requested analysis; do not substitute another horizon."
+    if original_question:
+        prompt += "\nThis short date response continues the original customer request: " + original_question
+    if salary_horizon(last_question) and timeframe and not timeframe.needs_date:
+        prompt += ("\nThe selected end date is the CUSTOMER-CONFIRMED ANALYSIS HORIZON only. "
+                   "Do not call it a confirmed payday or say salary will arrive on that date. "
+                   "Describe coverage through the chosen date, with no future income included.")
+    if salary_lookup:
+        prompt += ("\nAnswer the payday lookup using ONLY these verified salary bookings and code-computed date facts: "
+                   + json.dumps(model_view(salary_result), ensure_ascii=False)
+                   + "\nState all three: the usual observed day-of-month range, last salary date, and next estimated date window. "
+                   "Explicitly label it an estimate from past bookings, NOT a confirmed date. "
+                   "No payroll schedule is verified. Do not say banking records are unavailable. "
+                   "If salary_estimate is null, explain that these records do not establish an unambiguous monthly payday. "
+                   "Source links to each salary booking are displayed below. Do not list every booking in prose. "
+                   "Do not add salary to available money. Write a short answer in the customer's language.")
+        if original_question:
+            prompt += ("\nThe customer's date response sets a requested period ending on " + timeframe.to_date
+                       + ", NOT a bank-confirmed payday. Acknowledge their chosen date as their assumption, "
+                       "then explain the observed salary estimate from the verified records. "
+                       "This is still a payday lookup, not a request for a bills analysis.")
 
     # Save references must not become candidate selections for unrelated new queries.
     if previous and wants_widget:
@@ -1449,12 +1586,22 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     elif request.last_analysis_id and wants_widget:
         prompt += "\nThe previous analysis reference is unavailable. Ask to retrieve it again before saving; do not claim it was saved."
     messages = [{"role": "system", "content": prompt}, *[m.model_dump() for m in request.messages]]
+    if original_question and timeframe and timeframe.kind == "future_period":
+        # Replay the continued task as the current request, rather than leaving
+        # the model to interpret a standalone "yes" or relative-date fragment.
+        messages[-1] = {"role": "user", "content": last_question
+            + f"\nConfirmed analysis period: {timeframe.from_date} through {timeframe.to_date}."
+            + ("\nContinue the original coverage request now: retrieve the current account balance and known upcoming bills using the banking tools. "
+               "The date clarification is complete. Future salary and living expenses are excluded; neither payroll details nor a salary amount are needed."
+               if salary_horizon(last_question) else "")}
     allowed_tools = set(LOCAL_TOOLS)
     if timeframe:
         policies = {"future_period": {"get_accounts", "get_upcoming_payments"},
                     "historical_period": {"get_accounts", "get_transactions", "present_result"},
                     "recent_records": {"get_accounts", "get_recent_transactions"}}
         allowed_tools = policies.get(timeframe.kind, allowed_tools)
+    if salary_lookup:
+        allowed_tools = set()  # The token-scoped salary lookup is already complete.
     if re.search(r"\b(?:this|current) (?:month|year|week)\b", normalised_words(last_question)):
         allowed_tools.discard("get_recent_transactions")
     if requested_direction(last_question) == "credit":
@@ -1463,13 +1610,14 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     tools = [{"type": "function", "function": {"name": name, "description": fn.__doc__, "parameters": params}}
              for name, (fn, params) in LOCAL_TOOLS.items() if name in allowed_tools]
     analysis_tools = tools
-    results, tool_names = [], (["get_accounts"] if fund_account else [])
+    results = [salary_result] if salary_lookup else []
+    tool_names = (["get_transactions", "present_result"] if salary_lookup else ["get_accounts"] if fund_account else [])
     reply = "The request needed too many steps. Please narrow the question."
     for _ in range(MAX_TOOL_ROUNDS):
         # A lookup is incomplete until Apertus identifies matching record IDs.
         # Constrain that step to the selection tool rather than accepting prose
         # about unselected broad candidates as a finished payment lookup.
-        pending_lookup = payment_lookup_requested(last_question) and any(
+        pending_lookup = not salary_lookup and payment_lookup_requested(last_question) and any(
             r.get("kind") == "transactions" and "selection" not in r for r in results)
         tools = ([t for t in analysis_tools if t["function"]["name"] == "present_result"]
                  if pending_lookup else analysis_tools)
@@ -1538,7 +1686,7 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     results = [r for r in results if r["kind"] != "transactions" or "selection" in r]
     reply = reply or fallback_reply(results)
     lookup_results = [r for r in results if r.get("kind") == "transactions"]
-    if payment_lookup_requested(last_question) and (not lookup_results or any(r.get("count", 0) == 0 for r in lookup_results)):
+    if not salary_lookup and payment_lookup_requested(last_question) and (not lookup_results or any(r.get("count", 0) == 0 for r in lookup_results)):
         reply = unidentifiable_payment_reply(last_question)
     # Fulfil an explicit save request from the verified result even if the model omitted
     # the action. The server, never the model's sentence, determines whether saving succeeded.
