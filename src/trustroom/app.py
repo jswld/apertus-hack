@@ -600,7 +600,7 @@ async def get_money_flow(token: str, from_date: str, to_date: str, account_id: s
         raise ValueError("Bookings do not match the selected account and period; no total was calculated.")
     by_iban = {(a.get("iban") or "").replace(" ", "").upper(): a for a in accounts if a.get("iban")}
     groups = {}
-    uses = {"standing_order": ("standing_orders", "Standing orders (rent …)"),
+    uses = {"standing_order": ("standing_orders", "Rent and standing orders"),
             "debit_card": ("card", "Card payments"), "ebill": ("bills", "Bills"),
             "qr_bill": ("bills", "Bills"), "direct_debit": ("bills", "Bills"),
             "atm": ("cash", "Cash"), "account_transfer": ("transfers", "To your other accounts")}

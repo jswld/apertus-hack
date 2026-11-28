@@ -151,7 +151,7 @@ def test_daniela_october_from_supplied_csv(monkeypatch):
     assert result['total_in_chf'] == '5252.12' and result['total_out_chf'] == '4636.02'
     assert result['difference_chf'] == '616.10'
     expected = {'Salary': '3002.12', 'Incoming transfers': '1050.00', 'From your savings': '1200.00',
-        'Standing orders (rent …)': '1735.00', 'Card payments': '1754.48', 'Bills': '861.54',
+        'Rent and standing orders': '1735.00', 'Card payments': '1754.48', 'Bills': '861.54',
         'Cash': '260.00', 'TWINT': '25.00', 'Left in the account': '616.10', 'Privatkonto': '5252.12'}
     assert {n['label']: n['amount_chf'] for n in result['nodes']} == expected
     for label, count in [('Card payments', 49), ('From your savings', 5)]:
