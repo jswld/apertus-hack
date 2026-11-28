@@ -136,6 +136,27 @@ function offerDraft(card,result,kind){
   finally{busy=false;fields.disabled=false;button.disabled=false}
  };
 }
+// Verified facts of a payslip or instalment contract: read from the document, compared with the bank in code.
+function renderFacts(card,x){
+ const dmy=d=>d?`${d.slice(8,10)}.${d.slice(5,7)}.${d.slice(0,4)}`:"–",amount=v=>v==null?"Not found":`CHF ${chf(v)}`;
+ if(x.kind==="payslip"){
+  table(card,["Payslip","Value"],[["Period",`${dmy(x.period_from)} – ${dmy(x.period_to)}`],["Payout date",dmy(x.payout_date)],
+   ["Gross salary",amount(x.gross_chf)],["Total deductions",amount(x.deductions_chf)],["Net salary",amount(x.net_chf)],
+   ["Child allowance (Kinderzulage)",amount(x.child_allowance_chf)],["Payout",amount(x.payout_chf)]]);
+  node("p",x.child_allowance_included?`Child allowance included: ${amount(x.child_allowance_chf)}. Net salary ${amount(x.net_chf)} + child allowance = payout ${amount(x.payout_chf)}`+(x.payout_consistent?".":" (the payslip figures do not add up; please check)."):"No child allowance line was found on this payslip.",card);
+  if(x.salary_booking){const box=node("p",`Matches your salary booking of ${dmy(x.salary_booking.date)}: ${amount(x.salary_booking.amount_chf)} `,card);source(box,x.salary_booking.source_path,x.salary_booking.booking_id)}
+  else node("p","No salary booking with this payout amount was found around the payout date.",card);
+ }else if(x.kind==="instalment_contract"){
+  table(card,["Instalment contract","Value"],[["Contract",x.contract_number||"Not found"],["Financed item",x.financed_object||"Not found"],["Lender",x.lender||"Not found"],
+   ["Instalments",x.instalments_total??"Not found"],["Monthly instalment",amount(x.monthly_rate_chf)],["Total of instalments",amount(x.total_of_instalments_chf)],
+   ["Credit cost (interest)",amount(x.credit_cost_chf)],["First / last instalment",`${dmy(x.first_due)} / ${dmy(x.last_due)}`]]);
+  const paid=node("p",`Paid so far: ${x.paid_count} of ${x.instalments_total} instalments (${amount(x.paid_chf)}) `,card);source(paid,x.paid_source_path,"Paid instalments");
+  for(const u of x.upcoming||[]){const box=node("p",`Scheduled: ${dmy(u.date)} · ${u.description} · ${amount(u.amount_chf)} `,card);source(box,x.upcoming_source_path,u.source_id)}
+  if(x.remaining_count!=null)node("p",`Still to pay: ${x.remaining_count} × ${amount(x.monthly_rate_chf)} = ${amount(x.remaining_chf)}, last instalment ${dmy(x.last_due)}.`,card,"notice");
+  if(!x.count_consistent)node("p","The bank's next instalment number does not match the instalments paid; please check with the lender.",card);
+  if(x.early_repayment_clause)node("p","Contract clause (Art. 17 KKG): the credit can be repaid early at any time, and interest for the unused period is waived. Ask the lender for the exact payoff amount.",card);
+ }
+}
 const swissDate=iso=>/^\d{4}-\d{2}-\d{2}$/.test(iso||"")?`${iso.slice(8,10)}.${iso.slice(5,7)}.${iso.slice(0,4)}`:(iso??"");
 function dueIn(iso){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(iso||"")||!context?.today)return "";
@@ -148,14 +169,17 @@ function renderDocument(d){
  const f=d.fields||{},bill=d.status!=="not_a_bill";
  const match=(d.candidates||[]).find(c=>c.payment_id===d.payment_id);
  const due=match?.due_date||f.due_date;
- node("h2",bill?(f.creditor||"Uploaded bill"):"Uploaded document",card);
+ node("h2",bill?(f.creditor||"Uploaded bill"):({payslip:"Payslip",instalment_contract:"Instalment contract"}[d.facts?.kind]||"Uploaded document"),card);
  node("div",d.filename,card,"muted doc-file");
  const [tone,headline,detail]=d.status==="matched"?["ok","Already scheduled, no need to pay again",
    `This letter matches your scheduled payment ${d.payment_id} on ${swissDate(due)}. It is counted only once in your bills.`]:
   d.status==="new"?["warn","New bill, not yet in your payments","No payment was created. Ask TrustRoom whether your money covers your bills including this letter."]:
+  d.facts?.kind==="payslip"?["info","Payslip, not a bill","Its key figures were read and compared with your salary booking."]:
+  d.facts?.kind==="instalment_contract"?["info","Instalment contract, not a new bill","Its figures were read and compared with your instalment payments."]:
   d.status==="not_a_bill"?["info","Not a bill","This looks like a payslip, contract or statement. It was not compared with your payments."]:
   ["warn","Please check: possible match","Possible matches need your confirmation before coverage can include this bill."];
  const banner=node("div",undefined,card,"doc-status doc-"+tone);node("strong",headline,banner);node("p",detail,banner);
+ if(d.facts)renderFacts(card,d.facts);
  if(bill){
   const facts=node("div",undefined,card,"doc-facts");
   const fact=(label,value,sub)=>{const box=node("div",undefined,facts,"doc-fact");node("span",label,box,"muted");node("strong",value,box);if(sub)node("span",sub,box,"muted")};
@@ -272,11 +296,13 @@ function render(result){
   table(details,["Date","Description","CHF","Source"],result.items.map(r=>{const box=node("span");source(box,r.source_path,r.booking_id);return[r.date,r.description,chf(r.amount_chf),box]}));
  }else if(result.kind==="upcoming"){
   node("p",`Balance CHF ${chf(result.current_balance_chf)} · Bills CHF ${chf(result.total_chf)} · Remainder CHF ${chf(result.remaining_chf)}`,card);
-  table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");documentLink(box,r.source_path,"Open document");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
+  table(card,["Due","Payee","CHF","After bill CHF","Source"],result.items.map(r=>{const box=node("span");node("div",r.source_id,box);source(box,r.source_path,"Open source list");documentLink(box,r.source_path,"Download PDF");return[r.date,r.payee,chf(r.amount_chf),chf(r.remaining_chf),box]}));
   offerCalendar(card,result);
   offerDraft(card,result,"counselling_summary");
  }else if(result.kind==="widget_saved"){
   node("p","Snapshot saved to your banking dashboard.",card);source(card,result.source_path,"Open dashboard");send("widgets-changed",{dashboard_id:result.dashboard_id});
+ }else if(result.kind==="document_facts"){
+  renderFacts(card,result.facts);documentLink(card,result.content_path,"Download PDF",result.filename);
  }
  if(result.note)node("p",result.note,card,"notice");
 }
