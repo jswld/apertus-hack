@@ -95,7 +95,7 @@ def test_dated_demo_question_reaches_real_bills_calculation_even_if_planner_echo
 
 
 @pytest.mark.parametrize('model_needs_date', [False, True])
-def test_undated_salary_asks_for_date_without_echo_or_data_query(monkeypatch, configured, model_needs_date):
+def test_undated_salary_without_history_keeps_open_date_question(monkeypatch, configured, model_needs_date):
     question = 'Will my private account cover my bills until my next salary?'
     async def plan(history, context):
         return banking.TimeframePlan(kind='future_period', needs_date=model_needs_date,
@@ -104,11 +104,19 @@ def test_undated_salary_asks_for_date_without_echo_or_data_query(monkeypatch, co
         pytest.fail('No analysis/model tool loop until the customer supplies the date')
     monkeypatch.setattr(banking, 'plan_timeframe', plan)
     monkeypatch.setattr(banking, 'complete', unexpected)
+    original = banking.bank_get
+    async def bank(token, path, params=None):
+        if path == '/bookings':
+            assert params['direction'] == 'credit'
+            configured.append((path, params))
+            return {'items': [], 'total': 0}
+        return await original(token, path, params)
+    monkeypatch.setattr(banking, 'bank_get', bank)
     data = TestClient(banking.app).post('/api/chat', json={
         'messages': [{'role': 'user', 'content': question}], 'context': {'access_token': 'test-owner'}}).json()
     assert data['reply'] == 'When do you expect your next salary?'
     assert data['results'] == [] and data['tools'] == []
-    assert [path for path, _ in configured] == ['/customer', '/system/info']
+    assert [path for path, _ in configured] == ['/customer', '/system/info', '/bookings', '/standing-orders']
 
 
 @pytest.mark.parametrize('word,direction', [('spendings', 'debit'), ('expenses', 'debit'), ('payments', 'debit'), ('income', 'credit')])
@@ -726,3 +734,203 @@ def test_credit_card_view_requests_preserve_the_models_period_clarification(monk
         data = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user', 'content': question}],
             'context': {'access_token': 'test-owner'}}).json()
         assert data['reply'] == 'Which period should I use?'
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('end of next month', '2026-12-31'), ('end of this month', '2026-11-30'),
+    ('end of December', '2026-12-31'), ('Ende Monat', '2026-11-30'),
+    ('Ende nächsten Monat', '2026-12-31'), ('Ende nächsten Monats', '2026-12-31'),
+    ('Ende Dezember', '2026-12-31'), ('fin du mois', '2026-11-30'),
+    ('fin du mois prochain', '2026-12-31'), ('fin décembre', '2026-12-31'),
+    ('end of October', '2027-10-31'), ('fin février 2028', '2028-02-29'),
+])
+def test_customer_month_end_dates(text, expected):
+    assert banking.explicit_dates(text, date(2026, 11, 27), future=True) == [date.fromisoformat(expected)]
+
+
+def test_month_end_crosses_year_and_leap_year():
+    assert banking.explicit_dates('end of next month', date(2026, 12, 27), future=True) == [date(2027, 1, 31)]
+    assert banking.explicit_dates('Ende nächsten Monat', date(2028, 1, 27), future=True) == [date(2028, 2, 29)]
+    assert banking.explicit_dates('end of December 2025', date(2026, 11, 27), future=True) == [date(2025, 12, 31)]
+
+
+@pytest.mark.parametrize('question', [
+    'when is my next payday', 'When will my next salary arrive?',
+    'Wann kommt mein nächster Lohn?', 'Wann bekomme ich mein nächstes Gehalt?',
+    'quand est mon prochain salaire',
+])
+def test_payday_lookup_does_not_request_missing_personal_date(question):
+    plan = banking.constrain_timeframe(banking.TimeframePlan(kind='future_period', needs_date=True),
+        [banking.Message(role='user', content=question)], {'today': '2026-11-27'})
+    assert not plan.needs_date and not banking.salary_horizon(question)
+    assert banking.salary_lookup_requested(question)
+    assert plan.kind == 'mixed_or_other'
+
+
+@pytest.mark.parametrize('original', [
+    'when is my next payday', 'Will my bills be covered until my next salary?',
+])
+def test_exact_legacy_date_followup_keeps_original_and_relative_month(original):
+    history = [banking.Message(role='user', content=original),
+        banking.Message(role='assistant', content='When do you expect your next salary?'),
+        banking.Message(role='user', content='end of next month')]
+    plan = banking.constrain_timeframe(banking.TimeframePlan(kind='mixed_or_other', needs_date=True), history,
+        {'today': '2026-11-27'})
+    assert not plan.needs_date and plan.kind == 'future_period'
+    assert (plan.from_date, plan.to_date) == ('2026-11-27', '2026-12-31')
+    assert banking.date_followup_question(history, date(2026, 11, 27)) == original
+
+
+@pytest.mark.parametrize('answer', ['yes', 'ja', 'oui', 'ok', 'yes please'])
+def test_salary_proposal_confirmation_is_explicit_customer_consent(answer):
+    question = 'Will my bills be covered until my next salary?'
+    history = [banking.Message(role='user', content=question),
+        banking.Message(role='assistant', content=banking.salary_confirmation(question,
+            {'observed_day_min': 23, 'observed_day_max': 25, 'estimated_from_date': '2026-12-23'})),
+        banking.Message(role='user', content=answer)]
+    plan = banking.constrain_timeframe(banking.TimeframePlan(kind='mixed_or_other', needs_date=True), history,
+        {'today': '2026-11-27'})
+    assert not plan.needs_date and plan.kind == 'future_period'
+    assert (plan.from_date, plan.to_date) == ('2026-11-27', '2026-12-23')
+    history += [banking.Message(role='assistant', content='The result is shown below.'),
+                banking.Message(role='user', content=question)]
+    reused = banking.constrain_timeframe(banking.TimeframePlan(kind='future_period', needs_date=True), history,
+        {'today': '2026-11-27'})
+    assert not reused.needs_date and reused.to_date == '2026-12-23'
+
+
+@pytest.mark.parametrize('answer,expected', [('no', None), ('maybe', None), ('yes, but 31 December', '2026-12-31')])
+def test_salary_proposal_does_not_turn_nonconsent_into_confirmation(answer, expected):
+    history = [banking.Message(role='user', content='Cover bills until next salary?'),
+        banking.Message(role='assistant', content='Based on salary bookings, should I use 23.12.2026?'),
+        banking.Message(role='user', content=answer)]
+    assert banking.confirmed_proposal(history, date(2026, 11, 27)) is None
+    if expected:
+        plan = banking.constrain_timeframe(banking.TimeframePlan(kind='mixed_or_other', needs_date=True), history,
+            {'today': '2026-11-27'})
+        assert plan.to_date == expected and not plan.needs_date
+
+
+@pytest.fixture
+def salary_records(monkeypatch, configured):
+    original = banking.bank_get
+    rows = [{'booking_id': 'S' + str(i), 'booking_date': day, 'account_id': 'PRIVATE',
+        'currency': 'CHF', 'amount': '3002.12', 'transaction_type': 'salary',
+        'booking_text': 'Lohn', 'counterparty_name': 'Employer'} for i, day in enumerate([
+            '2026-06-25', '2026-07-24', '2026-08-25', '2026-09-25', '2026-10-23', '2026-11-25'])]
+    rows.append(dict(rows[-1], booking_id='NOT_SALARY', transaction_type='incoming_transfer', amount='1050.00'))
+    async def bank(token, path, params=None):
+        if path == '/bookings':
+            assert token == 'test-owner' and params['direction'] == 'credit'
+            assert params['from'] == '2026-06-01' and params['to'] == '2026-11-27'
+            assert not params.get('q') and not params.get('ids')
+            start = params['offset']
+            return {'items': rows[start:start + params['limit']], 'total': len(rows)}
+        return await original(token, path, params)
+    monkeypatch.setattr(banking, 'bank_get', bank)
+    return rows
+
+
+@pytest.mark.parametrize('question,language', [
+    ('when is my next payday', 'en'), ('Wann kommt mein nächster Lohn?', 'de'),
+    ('quand est mon prochain salaire', 'fr'),
+])
+def test_api_salary_lookup_computes_facts_and_apertus_writes_reply(monkeypatch, salary_records, question, language):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='future_period', needs_date=True)
+    reply = 'An estimate from past bookings: usually days 23 to 25, last on 25.11.2026; next around 23 to 25 December 2026, not confirmed.'
+    async def complete(messages, tools):
+        assert tools == []
+        prompt = messages[0]['content']
+        assert 'estimated_from_date' in prompt and '2026-12-23' in prompt and '2026-12-25' in prompt
+        assert 'NOT a confirmed date' in prompt
+        if language != 'en':
+            assert {'de': 'German', 'fr': 'French'}[language] in prompt
+        return SimpleNamespace(content=reply, tool_calls=None)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    response = TestClient(banking.app).post('/api/chat', json={'messages': [{'role': 'user', 'content': question}],
+        'context': {'access_token': 'test-owner', 'today': '1999-01-01'}})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['reply'] == reply and data['reply_grounded']
+    result = data['results'][0]
+    assert result['count'] == 6 and result['salary_estimate']['last_booking_date'] == '2026-11-25'
+    assert result['salary_estimate']['observed_day_min'] == 23
+    assert result['salary_estimate']['observed_day_max'] == 25
+    assert not result['salary_estimate']['confirmed']
+    assert all(row['transaction_type'] == 'salary' and row['booking_id'] in row['source_path'] for row in result['items'])
+
+
+@pytest.mark.parametrize('ambiguous', [False, True])
+def test_no_monthly_estimate_with_sparse_or_multiple_salary_streams(salary_records, ambiguous):
+    if ambiguous:
+        salary_records[0]['counterparty_name'] = 'Another employer'
+    else:
+        salary_records[:] = salary_records[:1]
+    result = asyncio.run(banking.salary_history('test-owner', date(2026, 11, 27), banking.RequestTrace()))
+    assert result['salary_estimate'] is None
+
+
+def test_salary_horizon_proposes_then_confirmation_runs_coverage(monkeypatch, salary_records):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='mixed_or_other', needs_date=True)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    client = TestClient(banking.app)
+    history = [{'role': 'user', 'content': 'How much money do I have left until my next salary, after all fixed costs?'}]
+    first = client.post('/api/chat', json={'messages': history, 'context': {'access_token': 'test-owner'}}).json()
+    assert '23.12.2026' in first['reply'] and 'not a confirmed' in first['reply']
+    assert not any(result['kind'] == 'upcoming' for result in first['results'])
+    history += [{'role': 'assistant', 'content': first['reply']}, {'role': 'user', 'content': 'yes'}]
+    replies = iter([tool('get_upcoming_payments', {'account_id': 'PRIVATE', 'from_date': '2026-11-27', 'to_date': '2026-12-23'}),
+        SimpleNamespace(content='The remaining balance after listed bills is CHF 80.00, before everyday spending.', tool_calls=None)])
+    async def complete(messages, tools):
+        assert 'How much money do I have left until my next salary' in messages[0]['content']
+        return next(replies)
+    monkeypatch.setattr(banking, 'complete', complete)
+    second = client.post('/api/chat', json={'messages': history, 'context': {'access_token': 'test-owner'}}).json()
+    result = second['results'][0]
+    assert result['kind'] == 'upcoming' and result['to_date'] == '2026-12-23'
+    assert result['remaining_chf'] == '80.00' and second['reply_grounded']
+
+
+@pytest.mark.parametrize('question', [
+    'When was my last salary received?', 'Wann ist der Lohn im Oktober eingegangen?',
+    'Quand mon salaire est-il arrivé en octobre ?',
+])
+def test_historical_salary_lookup_is_not_replaced_with_a_prediction(question):
+    assert not banking.salary_lookup_requested(question)
+
+
+@pytest.mark.parametrize('assistant', [
+    'When do you expect your next salary?',
+    'Based on the records, the next estimated payday is 23 to 25 December, not confirmed.',
+])
+def test_relative_followup_to_payday_lookup_retains_verified_estimate(monkeypatch, salary_records, assistant):
+    async def plan(*args):
+        return banking.TimeframePlan(kind='mixed_or_other', needs_date=False)
+    async def complete(messages, tools):
+        assert tools == []
+        assert '2026-12-31' in messages[0]['content']
+        assert 'NOT a bank-confirmed payday' in messages[0]['content']
+        assert '2026-12-23' in messages[0]['content']
+        return SimpleNamespace(content='Your chosen end date is 31 December; salary is only estimated from past bookings.', tool_calls=None)
+    monkeypatch.setattr(banking, 'plan_timeframe', plan)
+    monkeypatch.setattr(banking, 'complete', complete)
+    history = [{'role': 'user', 'content': 'when is my next payday'},
+               {'role': 'assistant', 'content': assistant}, {'role': 'user', 'content': 'end of next month'}]
+    response = TestClient(banking.app).post('/api/chat', json={'messages': history, 'context': {'access_token': 'test-owner'}})
+    assert response.status_code == 200, response.text
+    assert response.json()['results'][0]['salary_estimate']['estimated_from_date'] == '2026-12-23'
+
+
+@pytest.mark.parametrize('question,answer', [
+    ('Reicht mein Geld bis zum nächsten Lohn?', 'ja'),
+    ('Mon argent suffit-il jusqu’au prochain salaire ?', 'oui'),
+])
+def test_localized_confirmation_question_round_trip(question, answer):
+    proposal = banking.salary_confirmation(question,
+        {'observed_day_min': 23, 'observed_day_max': 25, 'estimated_from_date': '2026-12-23'})
+    history = [banking.Message(role='user', content=question), banking.Message(role='assistant', content=proposal),
+               banking.Message(role='user', content=answer)]
+    assert banking.confirmed_proposal(history, date(2026, 11, 27)) == date(2026, 12, 23)
