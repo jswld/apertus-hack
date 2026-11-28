@@ -641,7 +641,7 @@ async def get_money_flow(token: str, from_date: str, to_date: str, account_id: s
     largest_source = next((g["label"] for g in nodes if g["column"] == 0), None)
     largest_use = next((g["label"] for g in nodes if g["column"] == 2), None)
     if difference:
-        nodes.append({"id": "balance", "label": "Left in the account" if difference > 0 else "From the account balance",
+        nodes.append({"id": "balance", "label": "Kept in the account" if difference > 0 else "Paid from money already in the account",
             "column": 2 if difference > 0 else 0, "amount_chf": abs(difference), "booking_ids": ids,
             "balance_adjustment": True, "note": "Net change over this period, not the closing account balance."})
     assert sum((g["amount_chf"] for g in nodes if g["column"] == 0), Decimal(0)) == flow
@@ -657,6 +657,18 @@ async def get_money_flow(token: str, from_date: str, to_date: str, account_id: s
                 "booking_ids": [ident for g in small for ident in g["booking_ids"]],
                 "merged_groups": [{"label": g["label"], "amount_chf": money(g["amount_chf"])} for g in small]})
     nodes.sort(key=lambda g: (g["column"], -g["amount_chf"], g["id"]))
+    # Largest-remainder rounding makes each side total exactly 100 percent.
+    for column in (0, 2):
+        side = [g for g in nodes if g["column"] == column]
+        for g in side:
+            exact = g["amount_chf"] * 100 / flow if flow else Decimal(0)
+            g["share_pct"] = int(exact)
+            g["_remainder"] = exact - g["share_pct"]
+        remaining = 100 - sum(g["share_pct"] for g in side) if side else 0
+        for g in sorted(side, key=lambda g: (-g["_remainder"], g["id"]))[:remaining]:
+            g["share_pct"] += 1
+        for g in side:
+            del g["_remainder"]
     for g in nodes:
         g["amount_chf"] = money(g["amount_chf"])
         g["source_path"] = booking_path(g["booking_ids"]) if g["booking_ids"] else None
@@ -1990,6 +2002,14 @@ async def run_chat(request: ChatRequest, trace: RequestTrace) -> dict:
     return {"reply": reply, "results": results, "model": LLM_NAME, "elapsed_ms": elapsed_ms, "tools": tool_names,
             "last_analysis_id": last_analysis["analysis_id"] if last_analysis else None,
             "reply_grounded": reply_grounded, "reply_rewritten": reply_rewritten}
+
+
+@app.get("/api/money-flow/period-range")
+async def money_flow_period_range(authorization: str = Header(default="")):
+    token = authorization.removeprefix("Bearer ") if authorization.startswith("Bearer ") else ""
+    info = await bank_get(token, "/system/info")
+    return {"today": info["today"], "data_from": info["data_from"],
+            "data_to": min(info["data_to"], info["today"])}
 
 
 @app.get("/")

@@ -152,7 +152,7 @@ def test_daniela_october_from_supplied_csv(monkeypatch):
     assert result['difference_chf'] == '616.10'
     expected = {'Salary': '3002.12', 'Incoming transfers': '1050.00', 'From your savings': '1200.00',
         'Rent and standing orders': '1735.00', 'Card payments': '1754.48', 'Bills': '861.54',
-        'Cash': '260.00', 'Smaller items': '25.00', 'Left in the account': '616.10', 'Privatkonto': '5252.12'}
+        'Cash': '260.00', 'Smaller items': '25.00', 'Kept in the account': '616.10', 'Privatkonto': '5252.12'}
     assert {n['label']: n['amount_chf'] for n in result['nodes']} == expected
     for label, count in [('Card payments', 49), ('From your savings', 5)]:
         assert len(next(n for n in result['nodes'] if n['label'] == label)['booking_ids']) == count
@@ -254,7 +254,7 @@ def test_money_flow_renderer_is_safe_responsive_and_navigable(monkeypatch):
     script = r"""
 const assert=require('node:assert/strict');let panelWidth=340,opened=[];
 class Element{
- constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.attrs={}}
+ constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.attrs={};this.classList={add(){}}}
  append(n){this.children.push(n)}setAttribute(k,v){this.attrs[k]=v}
  replaceChildren(){this.children=[]}querySelector(){return null}
  getBoundingClientRect(){return {width:panelWidth}}get firstElementChild(){return this.children[0]}
@@ -262,7 +262,7 @@ class Element{
 }
 const document={createElementNS:(ns,tag)=>new Element(tag)};
 function node(tag,text,parent){const n=new Element(tag);n.textContent=text??'';parent?.append(n);return n}
-const chf=n=>Number(n).toFixed(2);
+const chf=n=>Number(n).toFixed(2);function table(){}
 function source(parent,path,label){if(path){const b=node('button',label,parent);b.onclick=()=>opened.push(path)}}
 function flat(e){return [e,...e.children.flatMap(flat)]}
 """ + renderer + '\nconst result=' + json.dumps(result) + r""";
@@ -315,3 +315,24 @@ assert.deepEqual(moneyFlowPeriods('2026-01-01')[1],['Last 3 months','2025-10-01'
 '''
     result = subprocess.run(['node'], input=script, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_smaller_items_preserve_exact_totals_sources_and_rounded_shares(monkeypatch):
+    api_fixture(monkeypatch, [row('S', '100', 'salary'), row('A', '-0.10', 'atm'),
+        row('W', '-0.20', 'twint_p2p'), row('C', '-33.33'), row('B', '-33.33', 'ebill'), row('R', '-33.04', 'standing_order')])
+    result = flow()
+    small = next(n for n in result['nodes'] if n['id'] == 'use_smaller')
+    assert small['amount_chf'] == '0.30' and set(small['booking_ids']) == {'A', 'W'}
+    assert {g['label'] for g in small['merged_groups']} == {'Cash', 'TWINT'}
+    assert_balanced(result)
+    for side in (0, 2):
+        assert sum(n['share_pct'] for n in result['nodes'] if n['column'] == side) == 100
+
+def test_period_range_comes_from_bank_not_browser(monkeypatch):
+    async def api(token, path, params=None):
+        assert token == 'owner' and path == '/system/info'
+        return {'today': '2026-11-27', 'data_from': '2023-12-01', 'data_to': '2026-12-01'}
+    monkeypatch.setattr(a, 'bank_get', api)
+    response = TestClient(a.app).get('/api/money-flow/period-range', headers={'Authorization': 'Bearer owner'})
+    assert response.status_code == 200
+    assert response.json() == {'today': '2026-11-27', 'data_from': '2023-12-01', 'data_to': '2026-11-27'}

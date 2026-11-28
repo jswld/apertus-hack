@@ -19,8 +19,9 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 @keyframes turn{to{transform:rotate(360deg)}}@keyframes step-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.receipt li,.receipt-body,.step-icon{transition:none}.receipt li{animation:none}.step-icon,.working-dot{animation-duration:1.6s}}
 /* Money-flow chart: self-contained, offline SVG with keyboard-accessible sources. */
-.money-flow{margin:12px auto;background:white;border:1px solid #d6e1df;border-radius:10px;padding:10px;width:100%;max-width:720px;box-sizing:border-box}.money-flow svg{display:block;width:100%;height:auto;max-height:55vh;overflow:hidden}.money-flow text{font-family:system-ui,sans-serif;fill:#22534f;font-size:12px;paint-order:stroke;stroke:white;stroke-width:3px;stroke-linejoin:round}.money-flow .flow-heading{font-weight:700;fill:#5d6a70}.money-flow .flow-amount{font-weight:650;fill:#0b1e2a}.money-flow [role=link]{cursor:pointer;outline:none}.money-flow [role=link]:focus-visible rect,.money-flow [role=link]:focus-visible path{stroke:#0b1e2a;stroke-width:3px}.money-flow .flow-band{opacity:.35}.money-flow .flow-band:hover{opacity:.65}.flow-totals{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.flow-total{flex:1;min-width:105px;border:1px solid #d6e1df;background:white;border-radius:7px;padding:8px}.flow-total strong{display:block;white-space:nowrap}.flow-legend{color:#765517;font-size:12px}.flow-sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.money-flow{margin:12px auto;background:white;border:1px solid #d6e1df;border-radius:10px;padding:10px;width:100%;max-width:720px;box-sizing:border-box}.money-flow svg{display:block;width:100%;height:auto;max-height:55vh;overflow:hidden}.money-flow text{font-family:system-ui,sans-serif;fill:#22534f;font-size:12px;paint-order:stroke;stroke:white;stroke-width:3px;stroke-linejoin:round}.money-flow .flow-heading{font-weight:700;fill:#5d6a70}.money-flow .flow-amount{font-weight:650;fill:#0b1e2a}.money-flow [role=link]{cursor:pointer;outline:none}.money-flow [role=link]:focus-visible rect,.money-flow [role=link]:focus-visible path{stroke:#0b1e2a;stroke-width:3px}.money-flow .flow-band{opacity:.4}.money-flow .flow-band:hover{opacity:.65}.flow-totals{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.flow-total{flex:1;min-width:105px;border:1px solid #d6e1df;background:white;border-radius:7px;padding:8px}.flow-total strong{display:block;white-space:nowrap}.flow-legend{color:#765517;font-size:12px}.flow-sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .period-custom{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.period-custom[hidden]{display:none}.period-custom label{flex:1;min-width:120px}.period-custom input{padding:6px}
+.flow-kept{border-color:#6a9d7b;background:#f0f8f2;color:#286641}.flow-overspent{border-color:#b38124;background:#fff7e6;color:#765517}
 </style>
 </head>
 <body>
@@ -304,14 +305,14 @@ function renderPeriodChoice(card,result={}){
  const choices=node("div",undefined,card,"examples");
  const choose=(from,to)=>{
   if(pending||token!==context?.access_token)return;
-  if(from<minimum||to>maximum||from>to)return;
+  if(from<minimum||to>today||from>to)return;
   const format=iso=>iso.split("-").reverse().join(".");
   ask(`Where did my money go from ${format(from)} to ${format(to)}?`);
  };
  for(const [label,from,to] of moneyFlowPeriods(today)){
   const button=node("button",label,choices);button.type="button";
-  button.disabled=to<minimum||from>maximum;
-  button.onclick=()=>choose(from<minimum?minimum:from,to>maximum?maximum:to);
+  button.disabled=from<minimum||to>today;
+  button.onclick=()=>choose(from,to);
  }
  const custom=node("button","Custom…",choices);custom.type="button";
  const form=node("form",undefined,card,"period-custom");form.hidden=true;
@@ -329,16 +330,21 @@ function renderMoneyFlow(card,result){
  // Keep the existing period line below the chart rather than repeating it.
  const period=card.querySelector("p.muted");if(period)footer.append(period);
  const totals=node("div",undefined,footer,"flow-totals");
- for(const [label,value] of [["Money in",result.total_in_chf],["Money out",result.total_out_chf],["Net change",result.difference_chf]]){
-  const box=node("div",undefined,totals,"flow-total");node("span",label,box,"muted");node("strong",`CHF ${chf(value)}`,box);
+ for(const [label,value] of [["Money in",result.total_in_chf],["Money out",result.total_out_chf],[Number(result.difference_chf)<0?"Overspent":"Kept",Math.abs(Number(result.difference_chf))]]){
+  const box=node("div",undefined,totals,"flow-total");node("span",label,box,"muted");node("strong",`CHF ${chf(value)}`,box);if(label==="Kept"||label==="Overspent")box.classList.add(label==="Kept"?"flow-kept":"flow-overspent");
  }
- node("p","Amber: savings used or change in the account balance.",footer,"flow-legend");
+ node("p","Green = money in · Coloured = money out · Amber = savings or existing balance. Shares include kept money or money already in the account.",footer,"flow-legend");
  const details=node("details",undefined,footer);node("summary","Check the bookings behind each flow",details);
  const sources=node("div",undefined,details,"flow-sources"),buttons=new Map();
  for(const n of result.nodes){
   const box=node("span",undefined,sources);source(box,n.source_path,n.label);
   if(box.firstElementChild)buttons.set(n.id,box.firstElementChild);
  }
+ const tableDetails=node("details",undefined,footer);node("summary","Show as table",tableDetails);
+ table(tableDetails,["Group","CHF","Share","Bookings"],result.nodes.filter(n=>n.column!==1).map(n=>{
+  const link=node("span");source(link,n.source_path,"Open bookings");
+  return [n.label,chf(n.amount_chf),`${n.share_pct??0} %`,link];
+ }));
  const amount=Number(result.total_flow_chf);
  if(!(amount>0)){node("p","No booked money movements in this period.",chart,"muted");return}
  let previousWidth=0;
@@ -355,10 +361,14 @@ function renderMoneyFlow(card,result){
   el("title",{},svg,`Money flow from ${result.from_date} to ${result.to_date}`);
   el("text",{x:0,y:17,class:"flow-heading"},svg,"Money in");el("text",{x:width,y:17,"text-anchor":"end",class:"flow-heading"},svg,"Money out");
   const bands=el("g",{},svg),labels=el("g",{},svg);
-  function colour(n){return n.balance_adjustment||n.id==="source_savings"?"#b38124":n.own_account_transfer?"#6c918c":"#2e6b66"}
+  function colour(n){
+   if(n.id==="source_savings"||(n.balance_adjustment&&n.column===0))return "#b38124";
+   if(n.column===0||n.balance_adjustment)return ({source_salary:"#28764f",source_incoming:"#4c9875",source_transfers:"#72a88b"})[n.id]||"#5b9373";
+   return ({use_standing_orders:"#5b6daa",use_bills:"#518caf",use_card:"#956a9e",use_cash:"#a67b66",use_twint:"#b46d87",use_transfers:"#69848c",use_smaller:"#819098"})[n.id]||"#748b86";
+  }
   function interactive(group,n){
    const names=(n.source_accounts||[]).map(a=>a.name).filter(Boolean).join(", ");
-   const tip=`${n.label}: CHF ${chf(n.amount_chf)}${names?" · "+names:""}${n.balance_adjustment?" · "+n.note:""}${n.own_account_transfer?" · Own-account transfer":""}${(n.merged_groups||[]).map(g=>" · "+g.label+": CHF "+chf(g.amount_chf)).join("")}`;
+   const tip=`${n.label}: CHF ${chf(n.amount_chf)} · ${n.share_pct??100} %${names?" · "+names:""}${n.balance_adjustment?" · "+n.note:""}${n.own_account_transfer?" · Own-account transfer":""}${(n.merged_groups||[]).map(g=>" · "+g.label+": CHF "+chf(g.amount_chf)).join("")}`;
    el("title",{},group,tip);
    const button=buttons.get(n.id);if(!button)return;
    group.setAttribute("role","link");group.setAttribute("tabindex","0");group.setAttribute("aria-label",tip+". Open source bookings.");
@@ -385,7 +395,7 @@ function renderMoneyFlow(card,result){
     for(const word of words){if(lines.at(-1).length+word.length+1>limit)lines.push(word);else lines[lines.length-1]+=(lines.at(-1)?" ":"")+word}
     const center=top+slot*(index+.5),fontSize=width<450?10:12;
     lines.forEach((line,i)=>el("text",{x:textX,y:center-7-(lines.length-1-i)*11,"text-anchor":anchor,"font-size":fontSize,style:`font-size:${fontSize}px`},group,line));
-    el("text",{x:textX,y:center+8,"text-anchor":anchor,class:"flow-amount",style:`font-size:${fontSize}px`},group,`CHF ${chf(n.amount_chf)}`);
+    el("text",{x:textX,y:center+8,"text-anchor":anchor,class:"flow-amount",style:`font-size:${fontSize}px`},group,`CHF ${chf(n.amount_chf)} · ${n.share_pct??0} %`);
     offset+=actual;
    }
   }
@@ -398,7 +408,10 @@ function renderMoneyFlow(card,result){
 }
 function render(result){
  const card=node("section",undefined,$("chat"),"result");node("h2",result.title,card);
- if(result.from_date)node("p",`${result.from_date} to ${result.to_date}${result.account_id?" · "+result.account_id:""}`,card,"muted");
+ if(result.from_date){
+  const periodText=result.kind==="money_flow"?`${swissDate(result.from_date)}–${swissDate(result.to_date)}`:`${result.from_date} to ${result.to_date}`;
+  node("p",`${periodText}${result.account_id?" · "+result.account_id:""}`,card,"muted");
+ }
  if(result.kind==="period_choice"){renderPeriodChoice(card,result);
  }else if(result.kind==="accounts"){
   table(card,["Account","Balance CHF"],result.items.map(a=>[`${a.name} (${a.account_id})`,chf(a.current_balance_chf)]));
@@ -510,7 +523,16 @@ async function ask(question){
  }catch(error){if(token===context?.access_token){show("error",error.message);receipt.finish(error.receipt,true);messages.pop();$("status").textContent="Request failed; you can retry."}}
  finally{activeRequest=null;pending=false;$("attach").disabled=!context?.access_token;$("question").disabled=!context?.access_token;$("send").disabled=!context?.access_token;$("question").focus()}
 }
-$("money-flow-entry").onclick=()=>{if(pending||!context?.access_token)return;const card=node("section",undefined,$("chat"),"result assistant");node("h2","Which period would you like to see?",card);renderPeriodChoice(card)};
+$("money-flow-entry").onclick=async()=>{
+ if(pending||!context?.access_token)return;
+ const token=context.access_token,card=node("section",undefined,$("chat"),"result assistant");
+ node("h2","Which period would you like to see?",card);
+ try{
+  const response=await fetch("/api/money-flow/period-range",{headers:{Authorization:"Bearer "+token}});
+  if(!response.ok)throw new Error("Could not load the bank’s available dates. Please try again.");
+  const range=await response.json();if(token===context?.access_token)renderPeriodChoice(card,range);
+ }catch(error){if(token===context?.access_token)node("p",error.message,card,"error")}
+};
 $("ask").onsubmit=e=>{e.preventDefault();ask($("question").value)};
 for(const button of document.querySelectorAll("[data-question]"))button.onclick=()=>ask(button.dataset.question);
 </script>
