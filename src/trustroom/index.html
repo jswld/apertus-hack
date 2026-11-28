@@ -19,7 +19,7 @@ body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:#0b1e2a;back
 @keyframes turn{to{transform:rotate(360deg)}}@keyframes step-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.receipt li,.receipt-body,.step-icon{transition:none}.receipt li{animation:none}.step-icon,.working-dot{animation-duration:1.6s}}
 /* Money-flow chart: self-contained, offline SVG with keyboard-accessible sources. */
-.money-flow{margin:12px 0;background:white;border:1px solid #d6e1df;border-radius:10px;padding:10px;max-width:940px;box-sizing:border-box}.money-flow svg{display:block;width:100%;height:auto;overflow:visible}.money-flow text{font-family:system-ui,sans-serif;fill:#22534f;font-size:12px;paint-order:stroke;stroke:white;stroke-width:3px;stroke-linejoin:round}.money-flow .flow-heading{font-weight:700;fill:#5d6a70}.money-flow .flow-amount{font-weight:650;fill:#0b1e2a}.money-flow [role=link]{cursor:pointer;outline:none}.money-flow [role=link]:focus-visible rect,.money-flow [role=link]:focus-visible path{stroke:#0b1e2a;stroke-width:3px}.money-flow .flow-band{opacity:.35}.money-flow .flow-band:hover{opacity:.65}.flow-totals{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.flow-total{flex:1;min-width:105px;border:1px solid #d6e1df;background:white;border-radius:7px;padding:8px}.flow-total strong{display:block;white-space:nowrap}.flow-legend{color:#765517;font-size:12px}.flow-sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.money-flow{margin:12px auto;background:white;border:1px solid #d6e1df;border-radius:10px;padding:10px;width:100%;max-width:720px;box-sizing:border-box}.money-flow svg{display:block;width:100%;height:auto;max-height:55vh;overflow:hidden}.money-flow text{font-family:system-ui,sans-serif;fill:#22534f;font-size:12px;paint-order:stroke;stroke:white;stroke-width:3px;stroke-linejoin:round}.money-flow .flow-heading{font-weight:700;fill:#5d6a70}.money-flow .flow-amount{font-weight:650;fill:#0b1e2a}.money-flow [role=link]{cursor:pointer;outline:none}.money-flow [role=link]:focus-visible rect,.money-flow [role=link]:focus-visible path{stroke:#0b1e2a;stroke-width:3px}.money-flow .flow-band{opacity:.35}.money-flow .flow-band:hover{opacity:.65}.flow-totals{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.flow-total{flex:1;min-width:105px;border:1px solid #d6e1df;background:white;border-radius:7px;padding:8px}.flow-total strong{display:block;white-space:nowrap}.flow-legend{color:#765517;font-size:12px}.flow-sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .period-custom{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.period-custom[hidden]{display:none}.period-custom label{flex:1;min-width:120px}.period-custom input{padding:6px}
 </style>
 </head>
@@ -343,11 +343,12 @@ function renderMoneyFlow(card,result){
  if(!(amount>0)){node("p","No booked money movements in this period.",chart,"muted");return}
  let previousWidth=0;
  function draw(){
-  const width=Math.max(280,Math.min(920,Math.round(chart.getBoundingClientRect().width)||360));
+  const width=Math.max(260,Math.min(698,Math.round(chart.getBoundingClientRect().width)||360));
   if(width===previousWidth)return;previousWidth=width;chart.replaceChildren();
   const columns=[0,2].map(column=>result.nodes.filter(n=>n.column===column&&Number(n.amount_chf)>0));
-  const count=Math.max(...columns.map(list=>list.length)),gap=46,top=60,flowHeight=Math.min(280,Math.max(190,width*.55));
-  const height=top+flowHeight+(count-1)*gap+20,scale=flowHeight/amount,hubX=width/2-6,hubY=top+(count-1)*gap/2;
+  const count=Math.max(...columns.map(list=>list.length)),top=54,bottom=12;
+  const height=Math.min(360,Math.max(250,count*43+top+bottom)),flowHeight=height-top-bottom;
+  const hubX=width/2-5,hubY=top,scale=flowHeight/amount;
   const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");chart.append(svg);
   svg.setAttribute("viewBox",`0 0 ${width} ${height}`);svg.setAttribute("role","group");svg.setAttribute("aria-label","Money flow in CHF. Select a flow to open its source bookings.");
   function el(tag,attrs,parent,text){const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs||{}))e.setAttribute(k,String(v));if(text!==undefined)e.textContent=text;parent.append(e);return e}
@@ -357,34 +358,41 @@ function renderMoneyFlow(card,result){
   function colour(n){return n.balance_adjustment||n.id==="source_savings"?"#b38124":n.own_account_transfer?"#6c918c":"#2e6b66"}
   function interactive(group,n){
    const names=(n.source_accounts||[]).map(a=>a.name).filter(Boolean).join(", ");
-   const tip=`${n.label}: CHF ${chf(n.amount_chf)}${names?" · "+names:""}${n.balance_adjustment?" · "+n.note:""}${n.own_account_transfer?" · Own-account transfer":""}`;
+   const tip=`${n.label}: CHF ${chf(n.amount_chf)}${names?" · "+names:""}${n.balance_adjustment?" · "+n.note:""}${n.own_account_transfer?" · Own-account transfer":""}${(n.merged_groups||[]).map(g=>" · "+g.label+": CHF "+chf(g.amount_chf)).join("")}`;
    el("title",{},group,tip);
    const button=buttons.get(n.id);if(!button)return;
    group.setAttribute("role","link");group.setAttribute("tabindex","0");group.setAttribute("aria-label",tip+". Open source bookings.");
    group.onclick=()=>button.click();group.onkeydown=event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();button.click()}};
   }
   for(const [side,list] of columns.entries()){
-   let y=top+(count-list.length)*gap/2,offset=0;
-   for(const n of list){
-    const h=Number(n.amount_chf)*scale,c=colour(n),fromX=side===0?8:hubX+12,toX=side===0?hubX:width-8;
-    const fromY=side===0?y:hubY+offset,toY=side===0?hubY+offset:y,mid=(fromX+toX)/2;
+   // Reserve a slot for every label. Bands taper from exact hub proportions to
+   // a minimum four-pixel endpoint so the smallest visible groups remain usable.
+   const slot=flowHeight/list.length;
+   let offset=0;
+   for(const [index,n] of list.entries()){
+    const actual=Number(n.amount_chf)*scale,h=Math.max(4,Math.min(slot-8,actual));
+    const y=top+slot*(index+.5)-h/2,c=colour(n);
+    const fromX=side===0?8:hubX+10,toX=side===0?hubX:width-8;
+    const fromY=side===0?y:hubY+offset,toY=side===0?hubY+offset:y;
+    const fromH=side===0?h:actual,toH=side===0?actual:h,mid=(fromX+toX)/2;
     const band=el("g",{},bands);interactive(band,n);
-    el("path",{d:`M ${fromX} ${fromY} C ${mid} ${fromY}, ${mid} ${toY}, ${toX} ${toY} L ${toX} ${toY+h} C ${mid} ${toY+h}, ${mid} ${fromY+h}, ${fromX} ${fromY+h} Z`,fill:c,class:"flow-band"},band);
+    el("path",{d:`M ${fromX} ${fromY} C ${mid} ${fromY}, ${mid} ${toY}, ${toX} ${toY} L ${toX} ${toY+toH} C ${mid} ${toY+toH}, ${mid} ${fromY+fromH}, ${fromX} ${fromY+fromH} Z`,fill:c,class:"flow-band"},band);
     const group=el("g",{},labels);interactive(group,n);
     el("rect",{x:side===0?0:width-8,y,width:8,height:h,fill:c,rx:2},group);
-    const textX=side===0?0:width,anchor=side===0?"start":"end";
-    // Two short lines keep labels readable at panel width; text never enters an HTML parser.
-    const words=n.label.split(/\s+/),lines=[""];const limit=Math.max(17,Math.floor((width/2-15)/6.5));
-    for(const word of words){if(lines[lines.length-1].length+word.length+1>limit)lines.push(word);else lines[lines.length-1]+=(lines[lines.length-1]?" ":"")+word}
-    lines.forEach((line,i)=>el("text",{x:textX,y:y-19-(lines.length-1-i)*14,"text-anchor":anchor},group,line));
-    el("text",{x:textX,y:y-4,"text-anchor":anchor,class:"flow-amount"},group,`CHF ${chf(n.amount_chf)}`);
-    y+=h+gap;offset+=h;
+    const textX=side===0?13:width-13,anchor=side===0?"start":"end";
+    const available=width/2-28,limit=Math.max(16,Math.floor(available/5.6));
+    const words=n.label.split(/\s+/),lines=[""];
+    for(const word of words){if(lines.at(-1).length+word.length+1>limit)lines.push(word);else lines[lines.length-1]+=(lines.at(-1)?" ":"")+word}
+    const center=top+slot*(index+.5),fontSize=width<450?10:12;
+    lines.forEach((line,i)=>el("text",{x:textX,y:center-7-(lines.length-1-i)*11,"text-anchor":anchor,"font-size":fontSize,style:`font-size:${fontSize}px`},group,line));
+    el("text",{x:textX,y:center+8,"text-anchor":anchor,class:"flow-amount",style:`font-size:${fontSize}px`},group,`CHF ${chf(n.amount_chf)}`);
+    offset+=actual;
    }
   }
   const account=result.nodes.find(n=>n.column===1),hub=el("g",{},labels);interactive(hub,account);
-  el("rect",{x:hubX,y:hubY,width:12,height:flowHeight,fill:"#22534f",rx:3},hub);
-  el("text",{x:width/2,y:hubY-23,"text-anchor":"middle",class:"flow-heading"},hub,account.label);
-  el("text",{x:width/2,y:hubY-8,"text-anchor":"middle",class:"flow-amount"},hub,`CHF ${chf(account.amount_chf)}`);
+  el("rect",{x:hubX,y:hubY,width:10,height:flowHeight,fill:"#22534f",rx:3},hub);
+  el("text",{x:width/2,y:36,"text-anchor":"middle",class:"flow-heading"},hub,account.label);
+
  }
  draw();if(typeof ResizeObserver!=="undefined"){const observer=new ResizeObserver(()=>{if(!frame.isConnected){observer.disconnect();return}draw()});observer.observe(chart)}
 }

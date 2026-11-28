@@ -72,8 +72,8 @@ def test_grouping_paging_own_transfers_and_exact_decimal(monkeypatch):
     result = flow()
     amounts = {n['id']: n['amount_chf'] for n in result['nodes']}
     assert amounts == {'source_salary': '100.00', 'source_incoming': '20.00', 'source_savings': '10.00',
-        'source_other': '0.30', 'use_standing_orders': '20.00', 'use_card': '0.30', 'use_bills': '20.00',
-        'use_cash': '5.00', 'use_twint': '3.00', 'use_transfers': '7.00', 'use_other': '0.25',
+        'source_smaller': '0.30', 'use_standing_orders': '20.00', 'use_bills': '20.00',
+        'use_cash': '5.00', 'use_twint': '3.00', 'use_transfers': '7.00', 'use_smaller': '0.55',
         'balance': '74.75', 'account': '130.30'}
     savings = next(n for n in result['nodes'] if n['id'] == 'source_savings')
     assert savings['own_account_transfer'] and savings['source_accounts'][0]['name'] == 'Emergency savings'
@@ -152,7 +152,7 @@ def test_daniela_october_from_supplied_csv(monkeypatch):
     assert result['difference_chf'] == '616.10'
     expected = {'Salary': '3002.12', 'Incoming transfers': '1050.00', 'From your savings': '1200.00',
         'Rent and standing orders': '1735.00', 'Card payments': '1754.48', 'Bills': '861.54',
-        'Cash': '260.00', 'TWINT': '25.00', 'Left in the account': '616.10', 'Privatkonto': '5252.12'}
+        'Cash': '260.00', 'Smaller items': '25.00', 'Left in the account': '616.10', 'Privatkonto': '5252.12'}
     assert {n['label']: n['amount_chf'] for n in result['nodes']} == expected
     for label, count in [('Card payments', 49), ('From your savings', 5)]:
         assert len(next(n for n in result['nodes'] if n['label'] == label)['booking_ids']) == count
@@ -269,11 +269,11 @@ function flat(e){return [e,...e.children.flatMap(flat)]}
 for(const width of [340,900]){
  panelWidth=width;const card=new Element('section');renderMoneyFlow(card,result);
  const all=flat(card),svg=all.find(e=>e.tag==='svg');assert(svg);
- assert(svg.attrs.viewBox.startsWith('0 0 '+width+' '));
+ assert(svg.attrs.viewBox.startsWith('0 0 '+Math.min(698,width)+' '));
  assert(all.some(e=>e.tag==='text'&&e.textContent==='<script>alert(1)</script>'));
  assert(!all.some(e=>e.tag==='script'));
  assert(all.some(e=>e.tag==='path'&&!e.attrs.d.includes('NaN')));
- assert(all.some(e=>e.tag==='text'&&e.textContent==='CHF 12.34'));
+ assert(all.some(e=>e.tag==='text'&&e.textContent.startsWith('CHF 12.34')));
  const link=all.find(e=>e.attrs.role==='link');link.click();
  let prevented=false;link.onkeydown({key:'Enter',preventDefault(){prevented=true}});assert(prevented);
  assert(opened.at(-1).startsWith('/movements?ids='));

@@ -646,6 +646,17 @@ async def get_money_flow(token: str, from_date: str, to_date: str, account_id: s
             "balance_adjustment": True, "note": "Net change over this period, not the closing account balance."})
     assert sum((g["amount_chf"] for g in nodes if g["column"] == 0), Decimal(0)) == flow
     assert sum((g["amount_chf"] for g in nodes if g["column"] == 2), Decimal(0)) == flow
+    # Group only small ordinary movements. Savings and the balance remain explicit.
+    for column in (0, 2):
+        small = [g for g in nodes if g["column"] == column and not g.get("balance_adjustment")
+                 and g["id"] != "source_savings" and flow and g["amount_chf"] < flow * Decimal("0.02")]
+        if small:
+            nodes = [g for g in nodes if g not in small]
+            nodes.append({"id": f"{'source' if column == 0 else 'use'}_smaller", "label": "Smaller items",
+                "column": column, "amount_chf": sum((g["amount_chf"] for g in small), Decimal(0)),
+                "booking_ids": [ident for g in small for ident in g["booking_ids"]],
+                "merged_groups": [{"label": g["label"], "amount_chf": money(g["amount_chf"])} for g in small]})
+    nodes.sort(key=lambda g: (g["column"], -g["amount_chf"], g["id"]))
     for g in nodes:
         g["amount_chf"] = money(g["amount_chf"])
         g["source_path"] = booking_path(g["booking_ids"]) if g["booking_ids"] else None
